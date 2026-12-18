@@ -3,9 +3,12 @@ import { useCallback, useEffect, useState } from 'react';
 // Navigation lives in the query string so back/forward and bookmarks work
 // without server-side routing:  ?root=1&path=a/b   (folder)
 //                               ?q=holiday         (search)
+//                               ?view=security     (settings pages)
 //                               (none)             (dashboard)
 
-export type Loc = { rootId: number | null; path: string; q: string };
+export type View = 'security' | 'activity';
+export type Loc = { rootId: number | null; path: string; q: string; view: View | null };
+const VIEWS: View[] = ['security', 'activity'];
 
 function read(): Loc {
   const params = new URLSearchParams(window.location.search);
@@ -15,6 +18,7 @@ function read(): Loc {
     rootId: Number.isInteger(root) && root >= 0 ? root : null,
     path: params.get('path') ?? '',
     q: params.get('q') ?? '',
+    view: (VIEWS as string[]).includes(params.get('view') ?? '') ? (params.get('view') as View) : null,
   };
 }
 
@@ -29,7 +33,8 @@ export function useLocationState() {
 
   const go = useCallback((next: Loc) => {
     const params = new URLSearchParams();
-    if (next.q) params.set('q', next.q);
+    if (next.view) params.set('view', next.view);
+    else if (next.q) params.set('q', next.q);
     else if (next.rootId !== null) {
       params.set('root', String(next.rootId));
       if (next.path) params.set('path', next.path);
@@ -40,10 +45,11 @@ export function useLocationState() {
   }, []);
 
   const navigate = useCallback(
-    (rootId: number | null, path = '') => go({ rootId, path, q: '' }),
+    (rootId: number | null, path = '') => go({ rootId, path, q: '', view: null }),
     [go],
   );
-  const search = useCallback((q: string) => go({ rootId: null, path: '', q }), [go]);
+  const search = useCallback((q: string) => go({ rootId: null, path: '', q, view: null }), [go]);
+  const open = useCallback((view: View) => go({ rootId: null, path: '', q: '', view }), [go]);
 
-  return { ...loc, navigate, search };
+  return { ...loc, navigate, search, open };
 }

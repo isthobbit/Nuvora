@@ -57,6 +57,7 @@ def env(tmp_path: Path, share: Path) -> Iterator[Env]:
         index_interval_minutes=0,
         max_upload_mb=1,
         upload_min_free_mb=0,
+        upload_av_scan=False,
     )
     app = create_app(settings, protected_paths=NO_PROTECTION)
     conn = db.connect(settings.db_path)

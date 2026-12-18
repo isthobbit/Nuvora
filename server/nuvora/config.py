@@ -59,6 +59,20 @@ class Settings(BaseSettings):
     thumbnail_workers: int = 2
     ffmpeg_path: Path | None = None  # auto-detected on PATH when unset
 
+    # Phase 3: devices, passkeys and re-authentication.
+    # The address phones use, e.g. https://laptop.tail1234.ts.net (put into pairing QR codes).
+    public_url: str | None = None
+    reauth_minutes: int = 5  # how long a fresh sign-in unlocks sensitive actions
+    pairing_minutes: int = 10  # lifetime of a one-time pairing code
+    # Low-privilege Windows account the server runs as (set by the service installer).
+    service_account: str | None = None
+    # Extra Microsoft Defender scan of each upload before it is kept (when Defender exists).
+    upload_av_scan: bool = True
+    av_scan_timeout_seconds: int = 120
+    max_json_kb: int = 64  # request body limit for every JSON endpoint
+    # Server log (errors and startup; no per-request access log). Used when run as a service.
+    log_file: Path | None = None
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "nuvora.db"
@@ -71,6 +85,23 @@ class Settings(BaseSettings):
     def resolved_web_dist(self) -> Path | None:
         candidate = self.web_dist or _REPO_WEB_DIST
         return candidate if (candidate / "index.html").is_file() else None
+
+
+def load_settings(data_dir: Path | None = None) -> Settings:
+    """Settings from the environment, `./.env` and `<data_dir>/nuvora.env` (which wins).
+
+    `<data_dir>/nuvora.env` is written by the service installer and sits in a folder only
+    administrators and the service account can modify.
+    """
+    if data_dir is None:
+        env_dir = os.environ.get("NUVORA_DATA_DIR")
+        base = Path(env_dir) if env_dir else _default_data_dir()
+    else:
+        base = data_dir
+    kwargs: dict = {"_env_file": (".env", base / "nuvora.env")}
+    if data_dir is not None:
+        kwargs["data_dir"] = data_dir
+    return Settings(**kwargs)
 
 
 def is_safe_bind(host: str) -> bool:

@@ -111,6 +111,38 @@ def grant(conn: sqlite3.Connection, username: str, root_name: str, access: str =
     audit.record(conn, "admin.grant", "ok", ip="local", target=f"{username}:{root_name}", detail=access)
 
 
+def list_devices(conn: sqlite3.Connection, username: str) -> list[sqlite3.Row]:
+    uid = _user_id(conn, username)
+    return conn.execute(
+        "SELECT d.id, d.name, d.created_at, d.last_seen_at,"
+        " (SELECT COUNT(*) FROM passkeys p WHERE p.device_id = d.id) AS passkeys"
+        " FROM devices d WHERE d.user_id = ? AND d.revoked_at IS NULL ORDER BY d.id", (uid,)).fetchall()
+
+
+def revoke_device(conn: sqlite3.Connection, device_id: int) -> None:
+    now = int(time.time())
+    cur = conn.execute("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                       (now, device_id))
+    if cur.rowcount == 0:
+        raise AdminError(f"no such device: {device_id}")
+    conn.execute("DELETE FROM passkeys WHERE device_id = ?", (device_id,))
+    conn.execute("UPDATE sessions SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
+                 (now, device_id))
+    conn.commit()
+    audit.record(conn, "device.revoked", "ok", ip="local", target=str(device_id))
+
+
+def totp_off(conn: sqlite3.Connection, username: str) -> None:
+    uid = _user_id(conn, username)
+    conn.execute("UPDATE users SET totp_secret = NULL, totp_last_step = 0 WHERE id = ?", (uid,))
+    conn.commit()
+    audit.record(conn, "totp.disabled", "ok", actor=uid, ip="local", target=username)
+
+
+def user_id(conn: sqlite3.Connection, username: str) -> int:
+    return _user_id(conn, username)
+
+
 def revoke_sessions(conn: sqlite3.Connection, username: str | None = None) -> int:
     now = int(time.time())
     if username is None:

@@ -11,7 +11,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from nuvora import __version__, db
-from nuvora.api import auth, files, library, uploads
+from nuvora.api import account, activity, auth, files, library, uploads
+from nuvora.av import find_scanner
+from nuvora.challenges import ChallengeStore
 from nuvora.config import Settings
 from nuvora.deps import SAFE_METHODS
 from nuvora.indexer import Indexer
@@ -80,6 +82,9 @@ def create_app(settings: Settings | None = None,
     app.state.indexer = indexer
     app.state.thumbnailer = thumbnailer
     app.state.limiter = LoginRateLimiter(settings.login_max_failures, settings.login_lockout_seconds)
+    app.state.challenges = ChallengeStore()
+    app.state.av_scanner = find_scanner() if settings.upload_av_scan else None
+    max_json = settings.max_json_kb * 1024
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -87,6 +92,14 @@ def create_app(settings: Settings | None = None,
         if request.method not in SAFE_METHODS and "origin" in request.headers:
             if not _host_allowed(urlsplit(request.headers["origin"]).hostname, settings.allowed_hosts):
                 return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+        # Small, bounded bodies for every JSON endpoint (uploads stream with their own limit).
+        if (request.method not in SAFE_METHODS and request.url.path.startswith("/api/")
+                and request.url.path != "/api/uploads"):
+            length = request.headers.get("content-length")
+            if length is None and "transfer-encoding" in request.headers:
+                return JSONResponse({"detail": "Content-Length required"}, status_code=411)
+            if length is not None and (not length.isdigit() or int(length) > max_json):
+                return JSONResponse({"detail": "Request too large"}, status_code=413)
 
         response = await call_next(request)
         headers = response.headers
@@ -106,6 +119,8 @@ def create_app(settings: Settings | None = None,
     app.include_router(files.router)
     app.include_router(uploads.router)
     app.include_router(library.router)
+    app.include_router(account.router)
+    app.include_router(activity.router)
 
     @app.get("/api/health", include_in_schema=False)
     def health() -> dict[str, str]:

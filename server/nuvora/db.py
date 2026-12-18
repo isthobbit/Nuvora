@@ -106,6 +106,44 @@ MIGRATIONS: list[str] = [
         INSERT INTO files_fts(rowid, name) VALUES (new.id, new.name);
     END;
     """,
+    # 3: passkeys, device pairing, TOTP, re-authentication and alerts.
+    """
+    ALTER TABLE users ADD COLUMN totp_secret TEXT;            -- DPAPI-protected
+    ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN webauthn_id BLOB;            -- random user handle
+    ALTER TABLE users ADD COLUMN alerts_seen_id INTEGER NOT NULL DEFAULT 0;
+
+    ALTER TABLE sessions ADD COLUMN reauth_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN auth_method TEXT;
+
+    CREATE TABLE passkeys (
+        id            INTEGER PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id     INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+        credential_id BLOB    NOT NULL UNIQUE,
+        public_key    BLOB    NOT NULL,
+        sign_count    INTEGER NOT NULL,
+        rp_id         TEXT    NOT NULL,
+        transports    TEXT,
+        backed_up     INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL,
+        last_used_at  INTEGER
+    );
+    CREATE INDEX passkeys_user ON passkeys(user_id);
+    CREATE INDEX devices_user ON devices(user_id);
+
+    CREATE TABLE pairing_codes (
+        id          INTEGER PRIMARY KEY,
+        token_hash  TEXT    NOT NULL UNIQUE,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_name TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL,
+        used_at     INTEGER
+    );
+
+    CREATE INDEX audit_log_actor ON audit_log(actor_user_id, id);
+    """,
 ]
 
 

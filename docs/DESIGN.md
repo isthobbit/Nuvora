@@ -1,6 +1,6 @@
 # Nuvora: Design Document
 
-**Status:** Draft v0.2 (Phases 1–2 implemented; Phase 3 next)
+**Status:** Draft v0.3 (Phases 1–3 implemented; Phase 4 next)
 **Last updated:** 2026-12-18
 
 Nuvora lets you browse, view, download and upload the files on your own Windows laptop from your phone or browser, at home or away, with no subscription and no cloud copy of your data.
@@ -67,7 +67,7 @@ Nuvora lets you browse, view, download and upload the files on your own Windows 
 |---|---|---|
 | Backend | Python 3.11+, FastAPI, Uvicorn | Streams files and supports Range requests (video seeking) |
 | Metadata | SQLite (WAL), plain-SQL migrations | One file in `%LOCALAPPDATA%\Nuvora` |
-| Passwords | Argon2id (`argon2-cffi`) | Passkeys in Phase 3 |
+| Sign-in | Passkeys (`webauthn`), Argon2id passwords (`argon2-cffi`), TOTP | Passkeys are the main sign-in |
 | Web UI | React + TypeScript + Vite, built as static files | Served by FastAPI. No Node runtime on the laptop. |
 | Mobile | Expo (React Native), Phase 5 | Same API. Keychain/Keystore, biometrics, background upload. |
 | Remote access | Tailscale + `tailscale serve` | HTTPS with a real certificate. Funnel is never used. |
@@ -94,7 +94,7 @@ Nuvora lets you browse, view, download and upload the files on your own Windows 
 | 3 | An app bug exposes files outside shared folders | Medium | Critical | Opaque root IDs, strict path checks, a canonical round-trip check, no following links, a low-privilege Windows user |
 | 4 | A malicious file (uploaded, or already on disk) | Medium | High | No inline HTML/SVG, CSP, `nosniff`, sandboxed file responses, thumbnails in a separate process, Mark-of-the-Web on uploads |
 | 5 | Tailscale / identity-provider account compromise | Low | High | MFA on the identity provider, Tailscale device approval, Tailnet Lock. App login is still required. |
-| 6 | Stolen laptop | Low | High | BitLocker. Secrets protected with DPAPI (Phase 3). |
+| 6 | Stolen laptop | Low | High | BitLocker (checked by `nuvora doctor`). TOTP secrets protected with DPAPI. |
 | 7 | Someone on the same Wi-Fi | Medium | Low (with controls) | Server not on the LAN interface. Tailscale encrypts traffic. |
 | 8 | Brute-force login | Medium | Medium | Argon2id, lockout per IP and per user with exponential backoff, audit + alerting |
 | 9 | CSRF / DNS rebinding | Low | Medium | `SameSite=Strict` cookies, CSRF token, Origin check, Host allow-list |
@@ -115,8 +115,23 @@ Nation-state attackers, malware already running on the laptop as the user, physi
 
 ### 5.2 Authentication
 - **Phase 1:** username + password, hashed with Argon2id (minimum 12 characters). Unknown usernames are checked against a dummy hash so response timing doesn't reveal which usernames exist.
-- **Phase 3:** passkeys (WebAuthn) as the main login. Password + TOTP kept as a fallback.
-- **Phase 3:** each device is paired by scanning a QR code shown at the laptop. Every device has its own credential and can be revoked individually.
+- **Passkeys (WebAuthn)** *(implemented: `api/auth.py`, `api/account.py`)* are the main sign-in.
+  - Sign-in is usernameless: discoverable credentials, with **user verification required** both when registering and when signing in.
+  - The RP ID is the request's host name, which the Host allow-list has already checked. Origins allowed: `https://<host>`, plus `http://localhost` for development. Passkeys never work on bare IP addresses.
+  - Credentials are stored per RP ID. The user handle is 32 random bytes, not the user's id.
+  - A sign counter that goes backwards is refused and audited as `passkey.clone_suspected`.
+  - Challenges live in an in-memory store: single use, bound to a purpose and (for registration and re-auth) to the session, expiring after 5 minutes, with a bounded size.
+- **TOTP** (RFC 6238) is the second factor for password sign-in.
+  - Once it's on, the right password answers `totp_required`, and a code is then needed. A wrong password never reveals whether TOTP is on.
+  - Codes are accepted one 30-second step either side of the current time, and a used step is burnt with a conditional `UPDATE`, so a code can't be replayed.
+  - The secret is encrypted with **DPAPI** (bound to the Windows account, plus app-specific entropy). If it can't be decrypted, sign-in fails closed; `nuvora user totp-off` resets it.
+- **Device pairing** *(implemented)*:
+  - The laptop shows a QR code for `https://<public url>/#pair=<code>`. The code is 256 random bits; only its hash is stored. It works once (conditional `UPDATE`), expires after 10 minutes, and replaces any older unused code. Creating one requires a recent sign-in.
+  - The code sits in the URL fragment, so it never appears in request lines, proxy logs or `Referer`. The web app removes it from history once it has read it.
+  - Redeeming it creates a device and a session tied to that device. The phone is then offered "Add a passkey".
+  - Failed redemptions are rate-limited per IP.
+- **Devices** group passkeys and sessions. Removing a device deletes its passkeys and revokes its sessions immediately. Sessions also stop working if their device is revoked (checked on every request).
+- **Re-authentication for sensitive actions** *(implemented: `deps.recent_session`)*: adding passkeys, pairing, removing devices or sessions, TOTP changes, password change, and the audit viewer all require a sign-in (or `POST /api/auth/reauth` with password+TOTP or a passkey) within the last 5 minutes. Otherwise the server answers `403 reauth_required` and the UI prompts.
 - **Lockout:** after 5 failures, for both the IP and the username, lock out for 30 s, doubling each time up to 1 h.
 - Generic error messages ("Invalid username or password").
 
@@ -150,7 +165,12 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 - anything that overlaps with `AppData`, `.ssh`, `Windows`, `Program Files`, `ProgramData` or Nuvora's own data folder
 - folders that are themselves links or junctions
 
-**OS-level containment (Phase 3):** run the server as a dedicated low-privilege local Windows account whose NTFS permissions grant *read* on the shared folders and *write* only on the upload inbox. Then even a bug in the path checks cannot reach other files.
+**OS-level containment** *(implemented: `deploy/windows/Install-NuvoraService.ps1`, `winacl.py`)*: the server runs as a dedicated local account (`NuvoraSvc`).
+- The account has a random password nobody knows, is hidden from the sign-in screen, and is not an administrator.
+- Its NTFS permissions grant *read* on the shared folders and *modify* only on the upload inbox, so even a bug in the path checks cannot reach other files.
+- The code lives in Program Files, so only administrators can change it. The database lives in `ProgramData\Nuvora`, with inheritance removed: only SYSTEM, Administrators, the service and the owner can open it.
+- `nuvora root add` and `root remove` keep the permissions in sync. `nuvora service acl` re-applies them.
+- Protected paths now cover **every** profile under `C:\Users`, not just the current account's, because under the service account "home" is the service profile.
 
 ### 5.5 Serving files
 - `Content-Disposition: attachment` by default.
@@ -167,7 +187,9 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 - **Blocked types:** executables and auto-running formats (`.exe`, `.dll`, `.bat`, `.ps1`, `.js`, `.vbs`, `.hta`, `.lnk`, `.url`, `.msi`, `.iso`, `.vhd`, `.chm`…), so a stolen session can't plant something you might double-click later.
 - **Atomic, no overwrite:** the name is reserved with `O_CREAT|O_EXCL`, then the temp file is moved into place. Collisions become `name (1).ext`, `name (2).ext`, and so on.
 - Tagged with **Mark-of-the-Web** (`Zone.Identifier` stream, ZoneId=3) so SmartScreen and Office Protected View treat the file as coming from the internet.
-- Windows Defender real-time protection scans files as they're written. A dedicated `MpCmdRun` scan is deferred to Phase 3.
+- Windows Defender real-time protection scans files as they're written. In addition, each upload is **scanned on demand** with `MpCmdRun -Scan -ScanType 3 -File … -DisableRemediation` before it is moved into place.
+  - A threat gives 422; the file is deleted and the refusal audited.
+  - If the scanner fails or times out, the file is kept (real-time protection still applies) and the audit entry notes it. The output is parsed, because exit code 2 means both "threat" and "error".
 - Never executed, never shown inline unless they match the media allow-list.
 
 ### 5.7 Thumbnails and media *(implemented: `server/nuvora/thumbs.py`)*
@@ -195,11 +217,30 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 ### 5.9 Audit log
 - An append-only `audit_log` table. SQLite triggers block `UPDATE` and `DELETE`.
 - Records logins (success, failure, lockout), logouts, denied path requests, downloads and views (one entry per playback, not one per Range chunk), admin actions, and uploads (accepted and refused).
-- Phase 3: viewable in the dashboard (requires logging in again), with alerts for new devices and repeated failures.
+- **Viewer** *(implemented: `GET /api/audit`)*: needs a recent sign-in. The owner sees everything; members see only entries about themselves. Results are paginated and can be filtered by action prefix.
+- **Alerts** (`GET /api/alerts`) cover:
+  - new devices, passkeys and pairing codes
+  - TOTP changes and password changes
+  - sign-in from an IP address the account hasn't used before
+  - failed sign-ins for your username
+  - lockouts (owner only)
+  - suspected passkey clones
+
+  Dismissing them stores a per-user high-water mark. *Limitation:* someone who is signed in as you can dismiss them too. The Phase 4 tray app will raise them on the laptop itself.
 
 ### 5.10 Supply chain and host
-- Dependencies pinned with a lockfile (Phase 3: `uv lock` / `npm ci`). Dependabot alerts.
-- BitLocker on. Windows Update on. The data folder ACL restricted to the service account.
+- Dependencies pinned with hashes: `server/requirements.txt` and `requirements-dev.txt` (compiled with `uv pip compile --generate-hashes`, installed with `pip --require-hashes`), and `web/package-lock.json` (installed with `npm ci`). Dependabot: `.github/dependabot.yml`.
+- BitLocker on. Windows Update on. The data folder ACL restricted to the service account. **`nuvora doctor`** checks:
+  - the bind address and secure cookies
+  - the allowed hosts and public URL
+  - Tailscale Funnel (must be off)
+  - which users are password-only
+  - whether it's running as an administrator
+  - the service account's folder permissions
+  - whether the data folder is readable by broad groups
+  - BitLocker status
+  - whether the Defender scan is available
+- Every JSON endpoint refuses bodies over 64 KiB (and chunked bodies without a length). Uploads have their own streaming limit.
 
 ---
 
@@ -208,9 +249,10 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 ```
 users        id, username (unique, case-insensitive), password_hash, role ('owner'|'member'),
              disabled, created_at
-devices      id, user_id → users, name, created_at, last_seen_at, revoked_at        (Phase 3)
+devices      id, user_id → users, name, created_at, last_seen_at, revoked_at
 sessions     id, token_hash (unique), user_id → users, device_id → devices (nullable),
-             csrf_token, created_at, last_seen_at, expires_at, ip, user_agent, revoked_at
+             csrf_token, created_at, last_seen_at, expires_at, ip, user_agent, revoked_at,
+             reauth_at, auth_method ('password'|'password+totp'|'passkey'|'pairing')   (Phase 3)
 roots        id, name (unique), path (resolved, unique), created_at
 grants       (user_id, root_id) PK, access ('read'|'readwrite'), created_at
 audit_log    id, ts, actor_user_id, ip, action, target, outcome, detail   — append-only
@@ -220,6 +262,12 @@ files        id, root_id → roots (cascade), rel_path, name, ext, kind
              ('dir'|'image'|'video'|'audio'|'document'|'other'), size, mtime, seen
              UNIQUE (root_id, rel_path)                                    (Phase 2)
 files_fts    FTS5 (trigram) over files.name, kept in sync by triggers        (Phase 2)
+
+users        + totp_secret (DPAPI), totp_last_step, webauthn_id, alerts_seen_id   (Phase 3)
+passkeys     id, user_id → users, device_id → devices, credential_id (unique), public_key,
+             sign_count, rp_id, transports, backed_up, created_at, last_used_at   (Phase 3)
+pairing_codes id, token_hash (unique), user_id → users, device_name, created_at,
+             expires_at, used_at                                                  (Phase 3)
 ```
 
 Later: `favorites` and `tags`.
@@ -233,7 +281,10 @@ All endpoints are under `/api`. JSON responses. A session cookie is required unl
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Liveness check (no login) |
-| POST | `/api/auth/login` | `{username, password}` → sets cookie, returns `{username, role, csrf_token}` (no login) |
+| POST | `/api/auth/login` | `{username, password, totp?}` → sets cookie, returns `{username, role, csrf_token, auth_method, reauth_expires_at}` (no login) |
+| POST | `/api/auth/passkey/options`, `/api/auth/passkey/login` | Usernameless passkey sign-in (no login) |
+| POST | `/api/auth/pair` | `{token, device_name}`: redeem a pairing code (no login) |
+| POST | `/api/auth/reauth`, `/api/auth/reauth/passkey/options`, `/api/auth/reauth/passkey` | Confirm it's you before sensitive actions |
 | POST | `/api/auth/logout` | Revokes the current session |
 | GET | `/api/auth/me` | Current user + CSRF token |
 | GET | `/api/roots` | Shared folders this user can access, plus their inbox (id `0`) |
@@ -244,8 +295,14 @@ All endpoints are under `/api`. JSON responses. A session cookie is required unl
 | GET | `/api/search?q=&kind=` | Search file and folder names across your granted folders |
 | GET | `/api/recent?kind=&limit=` | Most recently modified files |
 | GET | `/api/dashboard` | Per-folder file counts and sizes, disk usage, recent media and files, index time |
-
-Coming next: device and passkey endpoints (Phase 3).
+| GET | `/api/account/security` | TOTP status, devices, active sessions |
+| POST | `/api/account/passkeys/options`, `/api/account/passkeys` | Register a passkey (recent sign-in) |
+| DELETE | `/api/account/devices/{id}`, `/api/account/sessions/{id}` | Remove a device / sign out a session (recent sign-in) |
+| POST | `/api/account/pairing` | Pairing code → `{url, qr, expires_at, reachable}` (recent sign-in) |
+| POST/DELETE | `/api/account/totp/setup`, `/totp/enable`, `/totp` | Authenticator-app codes (recent sign-in) |
+| POST | `/api/account/password` | `{current, new}`: change password, sign out other sessions (recent sign-in) |
+| GET | `/api/audit?before=&limit=&action=` | Audit log (recent sign-in; members see only their own) |
+| GET/POST | `/api/alerts`, `/api/alerts/ack` | Security alerts since last dismissed |
 
 ---
 
@@ -270,7 +327,7 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 |---|---|---|
 | **1. Foundation** ✅ | Backend skeleton, schema, path checks, password login, sessions, browse, download, Range, web UI, CLI admin | Browse and download over `localhost` and over Tailscale. All tests pass. |
 | **2. Files** ✅ | Thumbnails (incl. HEIC), gallery grid, full-screen viewer (photo/video/audio, swipe), search index (FTS5 trigram, periodic scan), recent files, uploads to inbox with progress, dashboard storage overview | Usable as a daily photo/file browser from the phone |
-| **3. Hardening** | Passkeys, device pairing via QR, low-privilege service account + NTFS ACLs, DPAPI secrets, audit viewer + alerts, re-authentication for sensitive actions, lockfiles, running as a Windows service | Security checklist (§5) fully implemented |
+| **3. Hardening** ✅ | Passkeys, device pairing via QR, low-privilege service account + NTFS ACLs, DPAPI secrets, audit viewer + alerts, re-authentication for sensitive actions, lockfiles, running as a Windows service | Security checklist (§5) fully implemented |
 | **4. Desktop** | Tray app: status, QR pairing, device list, folder management, keep-awake while plugged in | Non-technical setup without the CLI |
 | **5. Mobile** | Expo app: biometric unlock, background upload from camera roll, encrypted offline files with remote wipe | Tested on Android and iPhone |
 | **Later** | Favorites, tags, video transcoding for HEVC, installer for other users | — |
@@ -294,8 +351,17 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | Thumbnails in a spawned process pool | Isolates image decoders (a frequent source of vulnerabilities) from the server process |
 | Viewer shows the 1600 px preview for photos | Less mobile data. Makes HEIC viewable in every browser. GIFs still use the original so they stay animated. |
 | Videos that the browser can't play fall back to download | Covers HEVC `.mov` on non-Safari browsers. On-demand transcoding stays a "Later" item. |
+| Background service = scheduled task at boot under a dedicated local account, not a Windows service | Python can't act as a Windows service without pywin32 or a wrapper exe. A task needs no extra dependency, starts before sign-in, restarts on failure, and still gives a separate low-privilege account. |
+| Code installed into Program Files from the hash-pinned lockfile | Malware running as the user can't modify what the service runs. Supply-chain integrity is checked at install time. |
+| Passkey RP ID taken from the (allow-listed) Host header | Works on `localhost` and the `.ts.net` name without configuration. Credentials are stored per RP ID. |
+| Pairing code in the URL fragment | Never sent to the server in a request line, so never logged by proxies |
+| Re-authentication window of 5 minutes, opened by any fresh sign-in | Stops someone who picks up an unlocked phone from adding their own passkey or reading the audit log, without nagging right after sign-in |
+| DPAPI (current user + entropy) for TOTP secrets, fail closed | A copied database is useless elsewhere. Moving to another account means re-enrolling TOTP, a deliberate trade-off. |
+| Uploads: extra Defender scan, fail open on scanner errors | Real-time protection still applies. Failing closed would break uploads on machines with third-party antivirus. |
 
 ## 11. Open questions
-- Windows service vs. a tray app that starts the server at login?
+- ~~Windows service vs. a tray app that starts the server at login?~~ Decided: a boot-time task under the service account. The tray app (Phase 4) will only monitor and manage it.
+- Deny the service account interactive and RDP sign-in through local security policy as well (today it has an unknown random password and is hidden).
+- Raise alerts outside the web UI (tray notifications, Phase 4), so they can't be dismissed by a stolen session.
 - Should the indexer also cover upload inboxes so uploads are searchable?
 - A size cap and eviction policy for the thumbnail cache.
