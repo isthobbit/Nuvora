@@ -42,7 +42,9 @@ if ((Test-Path $Nuvora) -and (Test-Path (Join-Path $DataDir 'nuvora.db'))) {
 
 $user = Get-LocalUser -Name $Account -ErrorAction SilentlyContinue
 if ($user) {
-    Step "Deleting the account $Account and its profile"
+    Step "Deleting the account $Account, its logon rights and its profile"
+    . (Join-Path $PSScriptRoot 'NuvoraLsa.ps1')
+    [NuvoraLsa]::RemoveAll($user.SID.Value)
     Get-CimInstance Win32_UserProfile | Where-Object SID -eq $user.SID.Value | Remove-CimInstance
     Remove-LocalUser -Name $Account
 }

@@ -15,6 +15,8 @@
         account and you can open.
       * Gives the service account READ access to your shared folders and MODIFY access to
         the upload inbox only. Nothing else on the laptop is readable by it.
+      * Gives that account "Log on as a batch job" (needed by the task) and denies it
+        local, Remote Desktop and network sign-in.
       * Registers a scheduled task that starts Nuvora at boot (before anyone signs in) and
         restarts it if it stops.
 
@@ -101,8 +103,19 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
     throw "Port $Port is in use. Stop any running 'nuvora serve' first."
 }
 
-$OwnerSid = (New-Object System.Security.Principal.NTAccount($Owner)).Translate(
-    [System.Security.Principal.SecurityIdentifier]).Value
+try {
+    $OwnerSid = (New-Object System.Security.Principal.NTAccount($Owner)).Translate(
+        [System.Security.Principal.SecurityIdentifier]).Value
+} catch {
+    # Account names and profile folder names often differ (e.g. account "Escanor",
+    # folder C:\Users\d13), so also accept the profile folder name.
+    $byFolder = @(Get-CimInstance Win32_UserProfile | Where-Object { (Split-Path $_.LocalPath -Leaf) -eq $Owner })
+    if ($byFolder.Count -ne 1) {
+        $names = (Get-LocalUser | Where-Object Enabled | Select-Object -ExpandProperty Name) -join ', '
+        throw "No Windows account named '$Owner'. Pass -Owner with your account name (local accounts here: $names)."
+    }
+    $OwnerSid = $byFolder[0].SID
+}
 $ownerProfileInfo = Get-CimInstance Win32_UserProfile | Where-Object SID -eq $OwnerSid
 if (-not $ownerProfileInfo) { throw "Could not find the profile folder of $Owner." }
 $OwnerProfile = $ownerProfileInfo.LocalPath
@@ -133,6 +146,11 @@ if (Get-LocalGroupMember -Group $AdminsGroup -Member $Account -ErrorAction Silen
 $Hide = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
 New-Item -Path $Hide -Force | Out-Null
 New-ItemProperty -Path $Hide -Name $Account -Value 0 -PropertyType DWord -Force | Out-Null
+# Task Scheduler does not grant "Log on as a batch job" by itself; also forbid every other way in.
+. (Join-Path $PSScriptRoot 'NuvoraLsa.ps1')
+$SvcSid = (Get-LocalUser -Name $Account).SID.Value
+[NuvoraLsa]::Add($SvcSid, $NuvoraServiceRights)
+Write-Host "    $Account may run the task, and cannot sign in locally, by Remote Desktop or over the network."
 
 # ------------------------------------------------------------------ program files
 Step "Installing Nuvora into $InstallDir"
@@ -152,7 +170,17 @@ $Nuvora = Join-Path $Venv 'Scripts\nuvora.exe'
 # ------------------------------------------------------------------ data folder
 Step "Preparing the private data folder $DataDir"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+# Only SYSTEM, Administrators, the service account and the owner; no inheritance from
+# ProgramData. Applied to the folder alone: (OI)(CI) flags on files would leave them unreadable.
+Invoke-Checked icacls @($DataDir, '/inheritance:r', '/grant:r',
+    '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
+    "${Account}:(OI)(CI)M", "*${OwnerSid}:(OI)(CI)M", '/Q')
 if ($MigrateFrom) {
+    if (-not (Test-Path (Join-Path $MigrateFrom 'nuvora.db'))) {
+        throw ("No nuvora.db in $MigrateFrom. With the Microsoft Store Python, Windows redirects " +
+            "%LOCALAPPDATA% writes to $env:LOCALAPPDATA\Packages\PythonSoftwareFoundation.Python.*\LocalCache\Local\Nuvora. " +
+            'Pass that folder instead, or leave out -MigrateFrom to start fresh. Re-running this script is safe.')
+    }
     $source = (Resolve-Path $MigrateFrom).Path
     if (Test-Path (Join-Path $DataDir 'nuvora.db')) {
         throw "$DataDir already has a database; not overwriting it with $source."
@@ -160,10 +188,10 @@ if ($MigrateFrom) {
     Copy-Item (Join-Path $source 'nuvora.db*') $DataDir
     Write-Host "    Copied the database from $source (the original is left in place)."
 }
-# Only SYSTEM, Administrators, the service account and the owner. No inheritance from ProgramData.
-Invoke-Checked icacls @($DataDir, '/inheritance:r', '/grant:r',
-    '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
-    "${Account}:(OI)(CI)M", "*${OwnerSid}:(OI)(CI)M", '/T', '/Q')
+# Everything inside inherits the folder's permissions (also repairs files from earlier runs).
+if (Get-ChildItem -LiteralPath $DataDir -Force) {
+    Invoke-Checked icacls @((Join-Path $DataDir '*'), '/reset', '/T', '/Q')
+}
 
 $hosts = @('127.0.0.1', 'localhost')
 if ($PublicUrl) { $hosts += ([uri]$PublicUrl).Host }
@@ -216,7 +244,9 @@ for ($i = 0; $i -lt 30 -and -not $healthy; $i++) {
     } catch { }
 }
 if (-not $healthy) {
-    Write-Warning "Nuvora did not answer on port $Port. Check $(Join-Path $DataDir 'logs\nuvora.log') and Task Scheduler > $TaskName."
+    $info = Get-ScheduledTaskInfo -TaskName $TaskName
+    Write-Warning (("Nuvora did not answer on port $Port. Task result: 0x{0:X8} (0x00041303 = never started, " +
+        "0x8007052F/0x80070569 = sign-in refused). Log: $(Join-Path $DataDir 'logs\nuvora.log')") -f $info.LastTaskResult)
     exit 1
 }
 

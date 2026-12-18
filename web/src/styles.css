@@ -187,7 +187,12 @@ input, select {
 .viewer-bar .secondary { color: #fff; border-color: rgba(255, 255, 255, 0.3); }
 .viewer-bar .muted { color: rgba(255, 255, 255, 0.6); }
 .viewer-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.viewer-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; }
+/* One cell exactly the size of the stage: without explicit minmax(0, 1fr) tracks the row
+   grows to the image's height and max-height: 100% never limits it (tall photos got cut off). */
+.viewer-stage {
+  position: relative; flex: 1; min-height: 0; overflow: hidden;
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+}
 .viewer-media { max-width: 100%; max-height: 100%; object-fit: contain; }
 .viewer-nav {
   position: absolute; top: 50%; transform: translateY(-50%);
