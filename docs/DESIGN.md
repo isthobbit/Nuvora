@@ -166,7 +166,7 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 - folders that are themselves links or junctions
 
 **OS-level containment** *(implemented: `deploy/windows/Install-NuvoraService.ps1`, `winacl.py`)*: the server runs as a dedicated local account (`NuvoraSvc`).
-- The account has a random password nobody knows, is hidden from the sign-in screen, and is not an administrator.
+- The account has a random password nobody knows, is hidden from the sign-in screen, and is not an administrator. Through the LSA API it gets *Log on as a batch job* (Task Scheduler does not grant it automatically), and is denied local, Remote Desktop and network sign-in.
 - Its NTFS permissions grant *read* on the shared folders and *modify* only on the upload inbox, so even a bug in the path checks cannot reach other files.
 - The code lives in Program Files, so only administrators can change it. The database lives in `ProgramData\Nuvora`, with inheritance removed: only SYSTEM, Administrators, the service and the owner can open it.
 - `nuvora root add` and `root remove` keep the permissions in sync. `nuvora service acl` re-applies them.
@@ -361,7 +361,6 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 
 ## 11. Open questions
 - ~~Windows service vs. a tray app that starts the server at login?~~ Decided: a boot-time task under the service account. The tray app (Phase 4) will only monitor and manage it.
-- Deny the service account interactive and RDP sign-in through local security policy as well (today it has an unknown random password and is hidden).
 - Raise alerts outside the web UI (tray notifications, Phase 4), so they can't be dismissed by a stolen session.
 - Should the indexer also cover upload inboxes so uploads are searchable?
 - A size cap and eviction policy for the thumbnail cache.

@@ -15,6 +15,8 @@
         account and you can open.
       * Gives the service account READ access to your shared folders and MODIFY access to
         the upload inbox only. Nothing else on the laptop is readable by it.
+      * Gives that account "Log on as a batch job" (needed by the task) and denies it
+        local, Remote Desktop and network sign-in.
       * Registers a scheduled task that starts Nuvora at boot (before anyone signs in) and
         restarts it if it stops.
 
@@ -144,6 +146,11 @@ if (Get-LocalGroupMember -Group $AdminsGroup -Member $Account -ErrorAction Silen
 $Hide = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
 New-Item -Path $Hide -Force | Out-Null
 New-ItemProperty -Path $Hide -Name $Account -Value 0 -PropertyType DWord -Force | Out-Null
+# Task Scheduler does not grant "Log on as a batch job" by itself; also forbid every other way in.
+. (Join-Path $PSScriptRoot 'NuvoraLsa.ps1')
+$SvcSid = (Get-LocalUser -Name $Account).SID.Value
+[NuvoraLsa]::Add($SvcSid, $NuvoraServiceRights)
+Write-Host "    $Account may run the task, and cannot sign in locally, by Remote Desktop or over the network."
 
 # ------------------------------------------------------------------ program files
 Step "Installing Nuvora into $InstallDir"
@@ -237,7 +244,9 @@ for ($i = 0; $i -lt 30 -and -not $healthy; $i++) {
     } catch { }
 }
 if (-not $healthy) {
-    Write-Warning "Nuvora did not answer on port $Port. Check $(Join-Path $DataDir 'logs\nuvora.log') and Task Scheduler > $TaskName."
+    $info = Get-ScheduledTaskInfo -TaskName $TaskName
+    Write-Warning (("Nuvora did not answer on port $Port. Task result: 0x{0:X8} (0x00041303 = never started, " +
+        "0x8007052F/0x80070569 = sign-in refused). Log: $(Join-Path $DataDir 'logs\nuvora.log')") -f $info.LastTaskResult)
     exit 1
 }
 
