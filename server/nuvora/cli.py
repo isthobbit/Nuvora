@@ -221,30 +221,47 @@ def _cmd_index(settings: Settings, _: argparse.Namespace) -> int:
 
 
 def _cmd_serve(settings: Settings, _: argparse.Namespace) -> int:
-    if not is_safe_bind(settings.host) and not settings.allow_unsafe_bind:
-        print(f"Refusing to listen on {settings.host!r}: only loopback or Tailscale addresses are "
-              "allowed. Use `tailscale serve` in front of 127.0.0.1 (see README).", file=sys.stderr)
+    import logging
+    import logging.config
+
+    if settings.log_file:
+        # Configure the file log first, so startup failures are recorded too
+        # (a background task has no console to print them to).
+        logging.config.dictConfig(_file_log_config(settings.log_file))
+    log = logging.getLogger("nuvora")
+
+    def fail(message: str) -> int:
+        print(message, file=sys.stderr)
+        log.error(message)
         return 2
+
+    log.info("Starting as Windows user %s, data folder %s", getpass.getuser(), settings.data_dir)
+    if not is_safe_bind(settings.host) and not settings.allow_unsafe_bind:
+        return fail(f"Refusing to listen on {settings.host!r}: only loopback or Tailscale addresses "
+                    "are allowed. Use `tailscale serve` in front of 127.0.0.1 (see README).")
     import uvicorn
 
     from nuvora.main import create_app
 
     try:
         app = create_app(settings)
+        with _conn(settings) as conn:
+            no_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
     except PathRejected as exc:
-        print(f"Upload inbox {settings.inbox_dir} is not allowed: {exc}. "
-              "Set NUVORA_INBOX_DIR to another folder.", file=sys.stderr)
-        return 2
-    with _conn(settings) as conn:
-        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
-            print("Warning: no users yet. Create one with: nuvora user add <name> --role owner",
-                  file=sys.stderr)
+        return fail(f"Upload inbox {settings.inbox_dir} is not allowed: {exc}. "
+                    "Set NUVORA_INBOX_DIR to another folder.")
+    except Exception:
+        log.exception("Nuvora failed to start")
+        raise
+    if no_users:
+        print("Warning: no users yet. Create one with: nuvora user add <name> --role owner",
+              file=sys.stderr)
     if not settings.cookie_secure:
         print("Warning: NUVORA_COOKIE_SECURE=false. Use only for local development.", file=sys.stderr)
     extra = {}
     if settings.log_file:
-        # Running as a service: no console. The audit log already records file access,
-        # so the access log (full URLs, including file paths) is left off.
+        # The audit log already records file access, so the access log (full URLs,
+        # including file paths) is left off.
         extra = {"log_config": _file_log_config(settings.log_file), "access_log": False}
     uvicorn.run(app, host=settings.host, port=settings.port, server_header=False,
                 proxy_headers=True, forwarded_allow_ips="127.0.0.1", **extra)
