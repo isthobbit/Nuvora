@@ -1,6 +1,6 @@
 # Nuvora: Design Document
 
-**Status:** Draft v0.1 (Phase 1 in progress)
+**Status:** Draft v0.2 (Phases 1–2 implemented; Phase 3 next)
 **Last updated:** 2026-12-18
 
 Nuvora lets you browse, view, download and upload the files on your own Windows laptop from your phone or browser, at home or away, with no subscription and no cloud copy of your data.
@@ -159,17 +159,31 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 - `X-Content-Type-Options: nosniff` everywhere. Content types come from our own allow-list, never from the file's contents.
 - HTTP Range support (Starlette `FileResponse`) for seeking within videos.
 
-### 5.6 Uploads (Phase 2)
-- Only into a per-user **inbox folder**, the only folder the server can write to.
-- Streamed to a temp file, with a size limit. The server chooses the final name, nothing is ever overwritten, and the name is checked with the same component rules.
-- Tagged with **Mark-of-the-Web** (`Zone.Identifier` alternate data stream, ZoneId=3) so Windows treats them as coming from the internet.
-- Optional Defender scan (`MpCmdRun.exe -Scan -ScanType 3 -File`).
+### 5.6 Uploads *(implemented: `server/nuvora/uploads.py`, `api/uploads.py`)*
+- Only into the uploader's own **inbox folder** (`<NUVORA_INBOX_DIR>/<username>`, by default `~\Nuvora Inbox`), the only place the server writes. The inbox folder gets the same "never somewhere sensitive" checks as shared folders, so it is refused inside `AppData`, Nuvora's data folder and similar locations.
+- In the API the inbox is **virtual root `0`**, so browsing, viewing and thumbnails reuse the same code paths. Users only ever see their own inbox.
+- `POST /api/uploads?filename=…`: the request body is the raw file, so there's no multipart parser to attack. It is streamed to `.nuvora-partial/<random>.part` with a hard size limit (checked against the declared `Content-Length` and again while streaming) and a free-disk-space reserve.
+- **Filename rules:** only the base name is kept, NFC-normalised. Forbidden characters (incl. `:`, which blocks alternate data streams) become `_`. Trailing dots and spaces are removed. Reserved names and 8.3 short names become `upload.<ext>`. Leading dots are neutralised. Deny-listed names are refused.
+- **Blocked types:** executables and auto-running formats (`.exe`, `.dll`, `.bat`, `.ps1`, `.js`, `.vbs`, `.hta`, `.lnk`, `.url`, `.msi`, `.iso`, `.vhd`, `.chm`…), so a stolen session can't plant something you might double-click later.
+- **Atomic, no overwrite:** the name is reserved with `O_CREAT|O_EXCL`, then the temp file is moved into place. Collisions become `name (1).ext`, `name (2).ext`, and so on.
+- Tagged with **Mark-of-the-Web** (`Zone.Identifier` stream, ZoneId=3) so SmartScreen and Office Protected View treat the file as coming from the internet.
+- Windows Defender real-time protection scans files as they're written. A dedicated `MpCmdRun` scan is deferred to Phase 3.
 - Never executed, never shown inline unless they match the media allow-list.
 
-### 5.7 Thumbnails and media (Phase 2)
-- Generated in a **separate process** with resource limits. Pillow's `MAX_IMAGE_PIXELS` stays enabled (protection against decompression bombs).
-- `pillow-heif` for iPhone HEIC photos. `ffmpeg` for video posters. Both kept up to date.
-- Cached in the data folder, keyed by file ID and mtime.
+### 5.7 Thumbnails and media *(implemented: `server/nuvora/thumbs.py`)*
+- Decoded in a **spawned worker process pool**. A crash or hang in a decoder can't take down the server: there's a 30 s timeout, and the pool is rebuilt if it breaks.
+- Pillow's `DecompressionBombWarning` is escalated to an error, so oversized images are rejected outright.
+- EXIF orientation is applied. Transparency is composited onto white. Output is always a freshly encoded JPEG.
+- `pillow-heif` for iPhone HEIC/HEIF. Optional `ffmpeg` (auto-detected) for video posters, run with `-protocol_whitelist file` so crafted media can't make it fetch URLs.
+- Two sizes: `thumb` (320 px) and `preview` (1600 px). The preview is what the viewer shows for photos, which saves phone data and makes HEIC viewable in every browser.
+- Disk cache in `<data_dir>/thumbs`, keyed by path, mtime, size and dimensions. **Failures are cached** too, so a malicious file isn't decoded again on every request.
+- Thumbnails send `Cache-Control: private, max-age=604800`. The client adds `&v=<mtime>` to the URL so a change to the file invalidates the cached copy.
+
+### 5.7a Search index *(implemented: `server/nuvora/indexer.py`)*
+- A background thread rescans every shared folder every `NUVORA_INDEX_INTERVAL_MINUTES` (default 15), and `nuvora index` rescans on demand.
+- The scanner uses **the same visibility rules as browsing**: no links or junctions, no hidden, system or deny-listed entries. The index can never reveal something browsing wouldn't.
+- SQLite FTS5 with the **trigram** tokenizer gives substring search. Queries are always wrapped as one quoted phrase, so user input can never become FTS syntax. Queries shorter than 3 characters fall back to an escaped `LIKE`.
+- Results are filtered by the user's grants in SQL. A folder that is unavailable (e.g. an unplugged drive) keeps its old index rather than being wiped.
 
 ### 5.8 Web hardening
 - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`
@@ -180,7 +194,7 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 
 ### 5.9 Audit log
 - An append-only `audit_log` table. SQLite triggers block `UPDATE` and `DELETE`.
-- Records logins (success, failure, lockout), logouts, listings of denied paths, downloads and views (one entry per playback, not one per Range chunk), admin actions, and uploads (Phase 2).
+- Records logins (success, failure, lockout), logouts, denied path requests, downloads and views (one entry per playback, not one per Range chunk), admin actions, and uploads (accepted and refused).
 - Phase 3: viewable in the dashboard (requires logging in again), with alerts for new devices and repeated failures.
 
 ### 5.10 Supply chain and host
@@ -201,9 +215,14 @@ roots        id, name (unique), path (resolved, unique), created_at
 grants       (user_id, root_id) PK, access ('read'|'readwrite'), created_at
 audit_log    id, ts, actor_user_id, ip, action, target, outcome, detail   — append-only
 schema_version
+
+files        id, root_id → roots (cascade), rel_path, name, ext, kind
+             ('dir'|'image'|'video'|'audio'|'document'|'other'), size, mtime, seen
+             UNIQUE (root_id, rel_path)                                    (Phase 2)
+files_fts    FTS5 (trigram) over files.name, kept in sync by triggers        (Phase 2)
 ```
 
-Phase 2 adds `files` (an index for search via FTS5, with stable opaque IDs), `favorites` and `tags`.
+Later: `favorites` and `tags`.
 
 ---
 
@@ -217,11 +236,16 @@ All endpoints are under `/api`. JSON responses. A session cookie is required unl
 | POST | `/api/auth/login` | `{username, password}` → sets cookie, returns `{username, role, csrf_token}` (no login) |
 | POST | `/api/auth/logout` | Revokes the current session |
 | GET | `/api/auth/me` | Current user + CSRF token |
-| GET | `/api/roots` | Shared folders this user can access |
-| GET | `/api/roots/{id}/entries?path=&sort=name\|size\|modified&order=asc\|desc` | List a folder |
+| GET | `/api/roots` | Shared folders this user can access, plus their inbox (id `0`) |
+| GET | `/api/roots/{id}/entries?path=&sort=name\|size\|modified&order=asc\|desc` | List a folder. Each entry carries `media`, `thumb` and `inline` flags. |
 | GET | `/api/roots/{id}/file?path=&inline=0\|1` | Download or view a file (supports Range) |
+| GET | `/api/roots/{id}/thumb?path=&size=thumb\|preview` | JPEG thumbnail or preview |
+| POST | `/api/uploads?filename=` | Raw-body upload into your own inbox → `{name, size}` |
+| GET | `/api/search?q=&kind=` | Search file and folder names across your granted folders |
+| GET | `/api/recent?kind=&limit=` | Most recently modified files |
+| GET | `/api/dashboard` | Per-folder file counts and sizes, disk usage, recent media and files, index time |
 
-Coming next: `GET /api/search`, `GET /api/roots/{id}/thumb`, `POST /api/uploads`, `GET /api/recent`, device and passkey endpoints.
+Coming next: device and passkey endpoints (Phase 3).
 
 ---
 
@@ -244,8 +268,8 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **1. Foundation** *(now)* | Backend skeleton, schema, path checks, password login, sessions, browse, download, Range, web UI, CLI admin | Browse and download over `localhost` and over Tailscale. All tests pass. |
-| **2. Files** | Thumbnails (incl. HEIC), gallery view, video player, search index (FTS5 + watcher), recent files, uploads to inbox, dashboard storage overview | Usable as a daily photo/file browser from the phone |
+| **1. Foundation** ✅ | Backend skeleton, schema, path checks, password login, sessions, browse, download, Range, web UI, CLI admin | Browse and download over `localhost` and over Tailscale. All tests pass. |
+| **2. Files** ✅ | Thumbnails (incl. HEIC), gallery grid, full-screen viewer (photo/video/audio, swipe), search index (FTS5 trigram, periodic scan), recent files, uploads to inbox with progress, dashboard storage overview | Usable as a daily photo/file browser from the phone |
 | **3. Hardening** | Passkeys, device pairing via QR, low-privilege service account + NTFS ACLs, DPAPI secrets, audit viewer + alerts, re-authentication for sensitive actions, lockfiles, running as a Windows service | Security checklist (§5) fully implemented |
 | **4. Desktop** | Tray app: status, QR pairing, device list, folder management, keep-awake while plugged in | Non-technical setup without the CLI |
 | **5. Mobile** | Expo app: biometric unlock, background upload from camera roll, encrypted offline files with remote wipe | Tested on Android and iPhone |
@@ -263,8 +287,15 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | Tailscale for remote access, even at home | One address everywhere. Direct LAN path when you're home. No port forwarding. |
 | Folder navigation stored in the URL query (`?root=&path=`) | No server-side SPA fallback route needed. Back/forward and bookmarks work. |
 | 404 for denied paths | Doesn't reveal whether a file exists |
+| Uploads go to a per-user inbox only (not into `readwrite` roots) | One writable location per user keeps the "read-mostly" principle. `readwrite` grants are reserved for a later, opt-in feature. |
+| Inbox is virtual root `0` | Browsing, viewing and thumbnails reuse the hardened root code paths instead of duplicating them |
+| Raw-body uploads, not multipart | No multipart parser dependency. True streaming with an exact size limit. Works the same from the browser and the future mobile app. |
+| Periodic full rescan instead of a filesystem watcher | No extra dependency. Deterministic. Copes with network and removable drives. A watcher (`watchdog`) can be added later for faster updates. |
+| Thumbnails in a spawned process pool | Isolates image decoders (a frequent source of vulnerabilities) from the server process |
+| Viewer shows the 1600 px preview for photos | Less mobile data. Makes HEIC viewable in every browser. GIFs still use the original so they stay animated. |
+| Videos that the browser can't play fall back to download | Covers HEVC `.mov` on non-Safari browsers. On-demand transcoding stays a "Later" item. |
 
 ## 11. Open questions
-- Should uploads go to one inbox, or should the user choose a destination inside a `readwrite` root?
-- How to handle HEVC videos on browsers that can't play them: transcode on demand, or download only?
 - Windows service vs. a tray app that starts the server at login?
+- Should the indexer also cover upload inboxes so uploads are searchable?
+- A size cap and eviction policy for the thumbnail cache.

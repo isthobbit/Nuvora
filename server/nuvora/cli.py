@@ -13,7 +13,7 @@ from pathlib import Path
 
 from nuvora import admin, db
 from nuvora.config import Settings, is_safe_bind
-from nuvora.paths import default_protected_paths
+from nuvora.paths import PathRejected, default_protected_paths
 
 
 def _prompt_password() -> str:
@@ -116,7 +116,12 @@ def _cmd_serve(settings: Settings, _: argparse.Namespace) -> int:
 
     from nuvora.main import create_app
 
-    app = create_app(settings)
+    try:
+        app = create_app(settings)
+    except PathRejected as exc:
+        print(f"Upload inbox {settings.inbox_dir} is not allowed: {exc}. "
+              "Set NUVORA_INBOX_DIR to another folder.", file=sys.stderr)
+        return 2
     with _conn(settings) as conn:
         if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             print("Warning: no users yet. Create one with: nuvora user add <name> --role owner",

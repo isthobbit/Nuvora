@@ -2,7 +2,7 @@
 
 Private access to your Windows laptop's files from your phone or any browser, at home or away. No subscription and no cloud copy of your files.
 
-> **Status:** Phase 1 (foundation). You can sign in, browse shared folders, view photos and videos, and download files.
+> **Status:** Phase 2 complete. Features: dashboard with storage overview, photo gallery with thumbnails (incl. iPhone HEIC), full-screen photo/video viewer, search, recent files, downloads, and uploads from your phone to the laptop.
 > See [docs/DESIGN.md](docs/DESIGN.md) for the architecture, threat model and roadmap.
 
 ## Layout
@@ -30,6 +30,10 @@ nuvora grant yourname Pictures
 ```
 
 Nuvora refuses to share dangerous folders: whole drives, your entire user profile, `AppData`, `Windows`, `Program Files`, and so on.
+
+Uploads from your phone go to `C:\Users\<you>\Nuvora Inbox\<username>` (change it with `NUVORA_INBOX_DIR`). New files show up in search after the next index scan, every 15 minutes. Run `nuvora index` to scan right away.
+
+**Optional:** install [ffmpeg](https://ffmpeg.org/) (e.g. `winget install Gyan.FFmpeg`) to get thumbnails for videos too.
 
 ### 2. Web UI
 
@@ -84,12 +88,20 @@ Settings come from `NUVORA_*` environment variables, or from a `.env` file in th
 | `NUVORA_SESSION_IDLE_MINUTES` | `30` | Idle sign-out |
 | `NUVORA_SESSION_ABSOLUTE_HOURS` | `168` | Maximum session lifetime |
 | `NUVORA_DENIED_NAMES` | see `config.py` | File-name patterns that are always hidden |
+| `NUVORA_INBOX_DIR` | `~\Nuvora Inbox` | Where uploads go (one sub-folder per user) |
+| `NUVORA_UPLOADS_ENABLED` | `true` | Turn uploads off entirely |
+| `NUVORA_MAX_UPLOAD_MB` | `4096` | Per-file upload limit |
+| `NUVORA_UPLOAD_MIN_FREE_MB` | `1024` | Refuse uploads that would leave less free disk space than this |
+| `NUVORA_INDEX_INTERVAL_MINUTES` | `15` | How often to rescan for search (`0` = only via `nuvora index`) |
+| `NUVORA_THUMBNAIL_WORKERS` | `2` | Parallel thumbnail processes |
+| `NUVORA_FFMPEG_PATH` | auto-detect | ffmpeg for video thumbnails |
 
 ## CLI
 
 ```
 nuvora init                              create the database
 nuvora serve                             run the server
+nuvora index                             rescan shared folders for search now
 nuvora user add <name> [--role owner]    create a user
 nuvora user passwd <name>                change a password (signs out everywhere)
 nuvora root add <name> <path>            share a folder
