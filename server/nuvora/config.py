@@ -47,6 +47,18 @@ class Settings(BaseSettings):
     denied_names: list[str] = Field(default_factory=lambda: list(DEFAULT_DENIED_NAMES))
     show_dotfiles: bool = False
 
+    # Uploads land in <inbox_dir>/<username>, the only place the server writes.
+    inbox_dir: Path = Field(default_factory=lambda: Path.home() / "Nuvora Inbox")
+    uploads_enabled: bool = True
+    max_upload_mb: int = 4096
+    upload_min_free_mb: int = 1024
+
+    # Search index: full rescan interval (0 disables the background scanner).
+    index_interval_minutes: int = 15
+
+    thumbnail_workers: int = 2
+    ffmpeg_path: Path | None = None  # auto-detected on PATH when unset
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "nuvora.db"

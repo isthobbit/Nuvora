@@ -23,6 +23,7 @@ from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
 
+INTERNAL_PREFIX = ".nuvora"
 MAX_RELATIVE_PATH = 4096
 MAX_COMPONENT = 255
 _NAME_SURROGATE_BIT = 0x20000000  # reparse tags that redirect to another path
@@ -88,9 +89,11 @@ class AccessPolicy:
     show_dotfiles: bool = False
 
     def is_denied_name(self, name: str) -> bool:
+        lowered = name.casefold()
+        if lowered.startswith(INTERNAL_PREFIX):  # Nuvora's own working files, always hidden
+            return True
         if not self.show_dotfiles and name.startswith("."):
             return True
-        lowered = name.casefold()
         return any(fnmatch.fnmatchcase(lowered, pat.casefold()) for pat in self.denied_names)
 
 

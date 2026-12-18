@@ -8,10 +8,11 @@ import time
 from pathlib import Path
 
 from nuvora import audit
-from nuvora.paths import PathRejected, ProtectedPaths, validate_root
+from nuvora.paths import PathRejected, ProtectedPaths, validate_component, validate_root
 from nuvora.security import MIN_PASSWORD_LENGTH, hash_password
 
-_USERNAME = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Usernames double as inbox folder names: start and end alphanumeric, no dots-only names.
+_USERNAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
 _ROOT_NAME = re.compile(r"^[\w .()-]{1,64}$")
 
 
@@ -33,7 +34,12 @@ def _user_id(conn: sqlite3.Connection, username: str) -> int:
 
 def create_user(conn: sqlite3.Connection, username: str, password: str, role: str = "member") -> int:
     if not _USERNAME.match(username):
-        raise AdminError("username may only contain letters, digits, '.', '_' and '-'")
+        raise AdminError("username may only contain letters, digits, '.', '_' and '-', "
+                         "and must start and end with a letter or digit")
+    try:
+        validate_component(username)  # e.g. rejects 'CON', 'NUL'
+    except PathRejected as exc:
+        raise AdminError("that username is reserved by Windows") from exc
     if role not in ("owner", "member"):
         raise AdminError("role must be 'owner' or 'member'")
     _check_password(password)

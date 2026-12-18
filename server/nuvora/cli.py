@@ -47,6 +47,7 @@ def _cmd_root_add(settings: Settings, args: argparse.Namespace) -> int:
     with _conn(settings) as conn:
         admin.add_root(conn, args.name, Path(args.path), default_protected_paths(settings.data_dir))
     print(f"Shared folder {args.name!r} added. Grant access with: nuvora grant <user> {args.name!r}")
+    print("It will appear in search after the next index scan (or run: nuvora index).")
     return 0
 
 
@@ -95,6 +96,17 @@ def _cmd_audit(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_index(settings: Settings, _: argparse.Namespace) -> int:
+    from nuvora.indexer import Indexer
+    from nuvora.paths import AccessPolicy
+
+    db.init_db(settings.db_path)
+    policy = AccessPolicy(tuple(settings.denied_names), settings.show_dotfiles)
+    n = Indexer(settings.db_path, policy, 0).scan_all()
+    print(f"Indexed {n} files and folders.")
+    return 0
+
+
 def _cmd_serve(settings: Settings, _: argparse.Namespace) -> int:
     if not is_safe_bind(settings.host) and not settings.allow_unsafe_bind:
         print(f"Refusing to listen on {settings.host!r}: only loopback or Tailscale addresses are "
@@ -134,6 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("init", help="create the database").set_defaults(func=_cmd_init)
     sub.add_parser("serve", help="run the server").set_defaults(func=_cmd_serve)
+    sub.add_parser("index", help="rescan shared folders for search now").set_defaults(func=_cmd_index)
 
     user = sub.add_parser("user", help="manage users").add_subparsers(dest="sub", required=True)
     ua = user.add_parser("add", help="create a user")

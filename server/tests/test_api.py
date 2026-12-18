@@ -73,7 +73,8 @@ def test_idle_session_expires(env: Env) -> None:
 def test_lists_root_hiding_sensitive_entries(env: Env) -> None:
     login(env.client)
     roots = env.client.get("/api/roots").json()
-    assert roots == [{"id": env.root_id, "name": "Share", "access": "read"}]
+    assert roots == [{"id": env.root_id, "name": "Share", "access": "read"},
+                     {"id": 0, "name": "Uploads", "access": "inbox"}]
 
     listing = env.client.get(f"/api/roots/{env.root_id}/entries").json()
     names = [e["name"] for e in listing["entries"]]
@@ -107,7 +108,7 @@ def test_denied_access_is_audited(env: Env) -> None:
 
 def test_other_users_cannot_see_ungranted_roots(env: Env) -> None:
     login(env.client, "bob")
-    assert env.client.get("/api/roots").json() == []
+    assert [r["id"] for r in env.client.get("/api/roots").json()] == [0]  # only own inbox
     assert env.client.get(f"/api/roots/{env.root_id}/entries").status_code == 404
 
 

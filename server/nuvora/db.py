@@ -73,6 +73,39 @@ MIGRATIONS: list[str] = [
     CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
     BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
     """,
+    # 2: file index for search, recent files and storage stats.
+    """
+    CREATE TABLE files (
+        id       INTEGER PRIMARY KEY,
+        root_id  INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+        rel_path TEXT    NOT NULL,
+        name     TEXT    NOT NULL,
+        ext      TEXT    NOT NULL,
+        kind     TEXT    NOT NULL,
+        size     INTEGER,
+        mtime    REAL    NOT NULL,
+        seen     INTEGER NOT NULL,
+        UNIQUE (root_id, rel_path)
+    );
+    CREATE INDEX files_recent ON files(mtime DESC);
+    CREATE INDEX files_root_kind ON files(root_id, kind);
+
+    -- Trigram tokenizer: substring search ("IMG_20" matches "IMG_20240101.jpg").
+    CREATE VIRTUAL TABLE files_fts USING fts5(
+        name, content='files', content_rowid='id', tokenize='trigram'
+    );
+    CREATE TRIGGER files_ai AFTER INSERT ON files BEGIN
+        INSERT INTO files_fts(rowid, name) VALUES (new.id, new.name);
+    END;
+    CREATE TRIGGER files_ad AFTER DELETE ON files BEGIN
+        INSERT INTO files_fts(files_fts, rowid, name) VALUES ('delete', old.id, old.name);
+    END;
+    -- Rescans only update size/mtime/seen, so this rarely fires.
+    CREATE TRIGGER files_au AFTER UPDATE OF name ON files BEGIN
+        INSERT INTO files_fts(files_fts, rowid, name) VALUES ('delete', old.id, old.name);
+        INSERT INTO files_fts(rowid, name) VALUES (new.id, new.name);
+    END;
+    """,
 ]
 
 
