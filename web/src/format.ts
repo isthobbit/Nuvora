@@ -1,3 +1,5 @@
+import type { Entry } from './api';
+
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
 
 export function formatSize(bytes: number | null): string {
@@ -18,17 +20,28 @@ export function formatDate(epochSeconds: number): string {
   });
 }
 
-// Must match INLINE_TYPES on the server.
-const PREVIEWABLE = new Set([
-  'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif',
-  'mp4', 'm4v', 'webm', 'mov', 'mp3', 'm4a', 'wav', 'ogg',
-]);
-
-export function isPreviewable(name: string): boolean {
-  const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
-  return PREVIEWABLE.has(ext);
+export function formatAgo(epochSeconds: number): string {
+  const minutes = Math.round((Date.now() / 1000 - epochSeconds) / 60);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `${hours} h ago` : formatDate(epochSeconds);
 }
 
 export function joinPath(base: string, name: string): string {
   return base ? `${base}/${name}` : name;
+}
+
+export function iconFor(entry: Pick<Entry, 'kind' | 'media'>): string {
+  if (entry.kind === 'dir') return '📁';
+  switch (entry.media) {
+    case 'image':
+      return '🖼️';
+    case 'video':
+      return '🎬';
+    case 'audio':
+      return '🎵';
+    default:
+      return '📄';
+  }
 }

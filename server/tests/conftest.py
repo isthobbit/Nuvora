@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,24 +40,34 @@ class Env:
     settings: Settings
     root_id: int
 
+    @property
+    def app(self):
+        return self.client.app
+
 
 @pytest.fixture
-def env(tmp_path: Path, share: Path) -> Env:
+def env(tmp_path: Path, share: Path) -> Iterator[Env]:
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path / "data",
         allowed_hosts=["testserver"],
         cookie_secure=False,
         web_dist=tmp_path / "no-web-build",
+        inbox_dir=tmp_path / "inbox",
+        index_interval_minutes=0,
+        max_upload_mb=1,
+        upload_min_free_mb=0,
+        upload_av_scan=False,
     )
-    app = create_app(settings)
+    app = create_app(settings, protected_paths=NO_PROTECTION)
     conn = db.connect(settings.db_path)
     admin.create_user(conn, "alice", PASSWORD, "owner")
     admin.create_user(conn, "bob", PASSWORD, "member")
     root_id = admin.add_root(conn, "Share", share, NO_PROTECTION)
     admin.grant(conn, "alice", "Share")
     conn.close()
-    return Env(TestClient(app), settings, root_id)
+    yield Env(TestClient(app), settings, root_id)
+    app.state.thumbnailer.close()
 
 
 def login(client: TestClient, username: str = "alice", password: str = PASSWORD) -> str:

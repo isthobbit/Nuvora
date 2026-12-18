@@ -23,6 +23,7 @@ from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
 
+INTERNAL_PREFIX = ".nuvora"
 MAX_RELATIVE_PATH = 4096
 MAX_COMPONENT = 255
 _NAME_SURROGATE_BIT = 0x20000000  # reparse tags that redirect to another path
@@ -88,9 +89,11 @@ class AccessPolicy:
     show_dotfiles: bool = False
 
     def is_denied_name(self, name: str) -> bool:
+        lowered = name.casefold()
+        if lowered.startswith(INTERNAL_PREFIX):  # Nuvora's own working files, always hidden
+            return True
         if not self.show_dotfiles and name.startswith("."):
             return True
-        lowered = name.casefold()
         return any(fnmatch.fnmatchcase(lowered, pat.casefold()) for pat in self.denied_names)
 
 
@@ -187,14 +190,21 @@ class ProtectedPaths:
 
 def default_protected_paths(data_dir: Path) -> ProtectedPaths:
     home = Path.home()
-    overlap = [home / name for name in ("AppData", ".ssh", ".gnupg", ".aws", ".config")]
+    # Every profile on the machine, not just ours: under the service account, home is
+    # C:\Users\NuvoraSvc but the folders being shared live in the owner's profile.
+    profiles = [home]
+    try:
+        profiles += [p for p in home.parent.iterdir() if p != home and p.is_dir()]
+    except OSError:
+        pass
+    overlap = [p / name for p in profiles for name in ("AppData", ".ssh", ".gnupg", ".aws", ".config")]
     overlap.append(data_dir)
     for var in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"):
         if value := os.environ.get(var):
             overlap.append(Path(value))
     if not IS_WINDOWS:
         overlap += [Path(p) for p in ("/etc", "/usr", "/bin", "/sbin", "/var", "/boot", "/root", "/proc", "/sys", "/dev")]
-    return ProtectedPaths((home,), tuple(overlap))
+    return ProtectedPaths(tuple(profiles), tuple(overlap))
 
 
 def validate_root(path: Path, protected: ProtectedPaths) -> Path:

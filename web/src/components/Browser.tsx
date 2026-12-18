@@ -1,17 +1,30 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, type Listing, type Me, type Order, type Root, type SortKey } from '../api';
-import { formatDate, formatSize, isPreviewable, joinPath } from '../format';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { ApiError, type Me } from '../api';
 import { useLocationState } from '../useLocationState';
+import { Activity } from './Activity';
+import { AlertsBanner } from './AlertsBanner';
+import { Dashboard } from './Dashboard';
+import { FolderView } from './FolderView';
+import { ReauthProvider } from './Reauth';
+import { SearchView } from './SearchView';
+import { Security } from './Security';
+import { Viewer, type ViewItem } from './Viewer';
 
 type Props = { me: Me; onUnauthorized: () => void; onLogout: () => void };
 
+/** App shell: top bar with search, and the dashboard / folder / search views. */
 export function Browser({ me, onUnauthorized, onLogout }: Props) {
-  const { rootId, path, navigate } = useLocationState();
-  const [roots, setRoots] = useState<Root[] | null>(null);
-  const [listing, setListing] = useState<Listing | null>(null);
+  const { rootId, path, q, view, navigate, search, open } = useLocationState();
   const [error, setError] = useState<string | null>(null);
-  const [sort, setSort] = useState<SortKey>('name');
-  const [order, setOrder] = useState<Order>('asc');
+  const [menu, setMenu] = useState(false);
+  const [query, setQuery] = useState(q);
+  const [viewer, setViewer] = useState<{ items: ViewItem[]; index: number } | null>(null);
+
+  useEffect(() => {
+    setQuery(q);
+    setError(null);
+    setMenu(false);
+  }, [q, rootId, path, view]);
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -21,161 +34,88 @@ export function Browser({ me, onUnauthorized, onLogout }: Props) {
     [onUnauthorized],
   );
 
-  useEffect(() => {
-    api.roots().then(setRoots, handleError);
-  }, [handleError]);
+  const openViewer = useCallback((items: ViewItem[], index: number) => setViewer({ items, index }), []);
+  const closeViewer = useCallback(() => setViewer(null), []);
+  const goHome = useCallback(() => navigate(null), [navigate]);
 
-  useEffect(() => {
-    setError(null);
-    if (rootId === null) {
-      setListing(null);
-      return;
-    }
-    let cancelled = false;
-    api.entries(rootId, path, sort, order).then(
-      (l) => !cancelled && setListing(l),
-      (e) => !cancelled && handleError(e),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [rootId, path, sort, order, handleError]);
-
-  const crumbs = path ? path.split('/') : [];
+  function submitSearch(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = query.trim();
+    if (trimmed) search(trimmed);
+  }
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <button className="link brand" onClick={() => navigate(null)}>
-          Nuvora
-        </button>
-        <span className="muted user">{me.username}</span>
-        <button className="secondary" onClick={onLogout}>
-          Sign out
-        </button>
-      </header>
-
-      <main className="content">
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-
-        {rootId === null ? (
-          <section>
-            <h2>Shared folders</h2>
-            {roots === null ? (
-              <p className="muted">Loading…</p>
-            ) : roots.length === 0 ? (
-              <p className="muted">
-                Nothing is shared yet. On the laptop, run <code>nuvora root add</code> and{' '}
-                <code>nuvora grant</code>.
-              </p>
-            ) : (
-              <div className="grid">
-                {roots.map((r) => (
-                  <button key={r.id} className="card root" onClick={() => navigate(r.id)}>
-                    <span className="icon" aria-hidden>
-                      📁
-                    </span>
-                    {r.name}
-                  </button>
-                ))}
+    <ReauthProvider>
+      <div className="app">
+        <header className="topbar">
+          <button className="link brand" onClick={() => navigate(null)}>
+            Nuvora
+          </button>
+          <form className="search" role="search" onSubmit={submitSearch}>
+            <input
+              type="search"
+              placeholder="Search files"
+              aria-label="Search files"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              maxLength={200}
+            />
+          </form>
+          <div className="menu-wrap">
+            <button
+              className="secondary"
+              aria-haspopup="menu"
+              aria-expanded={menu}
+              onClick={() => setMenu((m) => !m)}
+              title={`Signed in as ${me.username}`}
+            >
+              {me.username} ▾
+            </button>
+            {menu && (
+              <div className="menu card" role="menu">
+                <button role="menuitem" className="secondary" onClick={() => open('security')}>
+                  Security
+                </button>
+                <button role="menuitem" className="secondary" onClick={() => open('activity')}>
+                  Activity
+                </button>
+                <button role="menuitem" className="secondary" onClick={onLogout}>
+                  Sign out
+                </button>
               </div>
             )}
-          </section>
-        ) : (
-          <section>
-            <nav className="crumbs" aria-label="Breadcrumb">
-              <button className="link" onClick={() => navigate(null)}>
-                Home
-              </button>
-              <span>/</span>
-              <button className="link" onClick={() => navigate(rootId)}>
-                {listing?.root_name ?? '…'}
-              </button>
-              {crumbs.map((c, i) => (
-                <span key={i} className="crumb">
-                  <span>/</span>
-                  <button
-                    className="link"
-                    onClick={() => navigate(rootId, crumbs.slice(0, i + 1).join('/'))}
-                  >
-                    {c}
-                  </button>
-                </span>
-              ))}
-            </nav>
+          </div>
+        </header>
 
-            <div className="toolbar">
-              <label>
-                Sort
-                <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
-                  <option value="name">Name</option>
-                  <option value="size">Size</option>
-                  <option value="modified">Date</option>
-                </select>
-              </label>
-              <button
-                className="secondary"
-                onClick={() => setOrder(order === 'asc' ? 'desc' : 'asc')}
-                aria-label="Toggle sort order"
-              >
-                {order === 'asc' ? '↑' : '↓'}
-              </button>
-            </div>
+        <main className="content">
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          {!view && <AlertsBanner onReview={() => open('activity')} />}
+          {view === 'security' ? (
+            <Security onError={handleError} />
+          ) : view === 'activity' ? (
+            <Activity onError={handleError} onBack={goHome} />
+          ) : q ? (
+            <SearchView q={q} onNavigate={navigate} onView={openViewer} onError={handleError} />
+          ) : rootId === null ? (
+            <Dashboard onNavigate={navigate} onView={openViewer} onError={handleError} />
+          ) : (
+            <FolderView
+              rootId={rootId}
+              path={path}
+              onNavigate={navigate}
+              onView={openViewer}
+              onError={handleError}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
+        </main>
 
-            {listing === null ? (
-              <p className="muted">Loading…</p>
-            ) : listing.entries.length === 0 ? (
-              <p className="muted">This folder is empty.</p>
-            ) : (
-              <ul className="entries">
-                {listing.entries.map((e) => {
-                  const entryPath = joinPath(listing.path, e.name);
-                  return (
-                    <li key={e.name} className="entry">
-                      {e.kind === 'dir' ? (
-                        <button className="link name" onClick={() => navigate(rootId, entryPath)}>
-                          <span className="icon" aria-hidden>
-                            📁
-                          </span>
-                          {e.name}
-                        </button>
-                      ) : (
-                        <span className="name">
-                          <span className="icon" aria-hidden>
-                            📄
-                          </span>
-                          {isPreviewable(e.name) ? (
-                            <a href={api.fileUrl(rootId, entryPath, true)} target="_blank" rel="noopener noreferrer">
-                              {e.name}
-                            </a>
-                          ) : (
-                            e.name
-                          )}
-                        </span>
-                      )}
-                      <span className="meta muted">
-                        {formatSize(e.size)} {e.kind === 'file' && '·'} {formatDate(e.modified)}
-                      </span>
-                      {e.kind === 'file' && (
-                        <a className="download" href={api.fileUrl(rootId, entryPath)} download>
-                          Download
-                        </a>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {listing?.truncated && (
-              <p className="muted">Showing the first {listing.entries.length} items.</p>
-            )}
-          </section>
-        )}
-      </main>
-    </div>
+        {viewer && <Viewer items={viewer.items} start={viewer.index} onClose={closeViewer} />}
+      </div>
+    </ReauthProvider>
   );
 }

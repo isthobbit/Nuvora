@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -10,11 +11,16 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from nuvora import __version__, db
-from nuvora.api import auth, files
+from nuvora.api import account, activity, auth, files, library, uploads
+from nuvora.av import find_scanner
+from nuvora.challenges import ChallengeStore
 from nuvora.config import Settings
 from nuvora.deps import SAFE_METHODS
-from nuvora.paths import AccessPolicy
+from nuvora.indexer import Indexer
+from nuvora.paths import AccessPolicy, ProtectedPaths, default_protected_paths, validate_root
 from nuvora.security import LoginRateLimiter
+from nuvora.thumbs import Thumbnailer
+from nuvora.uploads import validate_inbox_base
 
 APP_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -44,15 +50,41 @@ def _host_allowed(host: str | None, allowed: list[str]) -> bool:
     return False
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None,
+               protected_paths: ProtectedPaths | None = None) -> FastAPI:
     settings = settings or Settings()
     db.init_db(settings.db_path)
 
-    app = FastAPI(title="Nuvora", version=__version__,
+    if settings.uploads_enabled:
+        # The inbox gets the same "never somewhere sensitive" checks as shared folders.
+        validate_inbox_base(settings.inbox_dir)
+        validate_root(settings.inbox_dir,
+                      protected_paths or default_protected_paths(settings.data_dir))
+
+    policy = AccessPolicy(tuple(settings.denied_names), settings.show_dotfiles)
+    indexer = Indexer(settings.db_path, policy, settings.index_interval_minutes)
+    thumbnailer = Thumbnailer(settings.data_dir / "thumbs", settings.ffmpeg_path,
+                              settings.thumbnail_workers)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        indexer.start()
+        try:
+            yield
+        finally:
+            indexer.stop()
+            thumbnailer.close()
+
+    app = FastAPI(title="Nuvora", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
-    app.state.policy = AccessPolicy(tuple(settings.denied_names), settings.show_dotfiles)
+    app.state.policy = policy
+    app.state.indexer = indexer
+    app.state.thumbnailer = thumbnailer
     app.state.limiter = LoginRateLimiter(settings.login_max_failures, settings.login_lockout_seconds)
+    app.state.challenges = ChallengeStore()
+    app.state.av_scanner = find_scanner() if settings.upload_av_scan else None
+    max_json = settings.max_json_kb * 1024
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -60,6 +92,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.method not in SAFE_METHODS and "origin" in request.headers:
             if not _host_allowed(urlsplit(request.headers["origin"]).hostname, settings.allowed_hosts):
                 return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+        # Small, bounded bodies for every JSON endpoint (uploads stream with their own limit).
+        if (request.method not in SAFE_METHODS and request.url.path.startswith("/api/")
+                and request.url.path != "/api/uploads"):
+            length = request.headers.get("content-length")
+            if length is None and "transfer-encoding" in request.headers:
+                return JSONResponse({"detail": "Content-Length required"}, status_code=411)
+            if length is not None and (not length.isdigit() or int(length) > max_json):
+                return JSONResponse({"detail": "Request too large"}, status_code=413)
 
         response = await call_next(request)
         headers = response.headers
@@ -77,6 +117,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(files.router)
+    app.include_router(uploads.router)
+    app.include_router(library.router)
+    app.include_router(account.router)
+    app.include_router(activity.router)
 
     @app.get("/api/health", include_in_schema=False)
     def health() -> dict[str, str]:

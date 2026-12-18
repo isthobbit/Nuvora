@@ -73,6 +73,77 @@ MIGRATIONS: list[str] = [
     CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
     BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
     """,
+    # 2: file index for search, recent files and storage stats.
+    """
+    CREATE TABLE files (
+        id       INTEGER PRIMARY KEY,
+        root_id  INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+        rel_path TEXT    NOT NULL,
+        name     TEXT    NOT NULL,
+        ext      TEXT    NOT NULL,
+        kind     TEXT    NOT NULL,
+        size     INTEGER,
+        mtime    REAL    NOT NULL,
+        seen     INTEGER NOT NULL,
+        UNIQUE (root_id, rel_path)
+    );
+    CREATE INDEX files_recent ON files(mtime DESC);
+    CREATE INDEX files_root_kind ON files(root_id, kind);
+
+    -- Trigram tokenizer: substring search ("IMG_20" matches "IMG_20240101.jpg").
+    CREATE VIRTUAL TABLE files_fts USING fts5(
+        name, content='files', content_rowid='id', tokenize='trigram'
+    );
+    CREATE TRIGGER files_ai AFTER INSERT ON files BEGIN
+        INSERT INTO files_fts(rowid, name) VALUES (new.id, new.name);
+    END;
+    CREATE TRIGGER files_ad AFTER DELETE ON files BEGIN
+        INSERT INTO files_fts(files_fts, rowid, name) VALUES ('delete', old.id, old.name);
+    END;
+    -- Rescans only update size/mtime/seen, so this rarely fires.
+    CREATE TRIGGER files_au AFTER UPDATE OF name ON files BEGIN
+        INSERT INTO files_fts(files_fts, rowid, name) VALUES ('delete', old.id, old.name);
+        INSERT INTO files_fts(rowid, name) VALUES (new.id, new.name);
+    END;
+    """,
+    # 3: passkeys, device pairing, TOTP, re-authentication and alerts.
+    """
+    ALTER TABLE users ADD COLUMN totp_secret TEXT;            -- DPAPI-protected
+    ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN webauthn_id BLOB;            -- random user handle
+    ALTER TABLE users ADD COLUMN alerts_seen_id INTEGER NOT NULL DEFAULT 0;
+
+    ALTER TABLE sessions ADD COLUMN reauth_at INTEGER;
+    ALTER TABLE sessions ADD COLUMN auth_method TEXT;
+
+    CREATE TABLE passkeys (
+        id            INTEGER PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id     INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+        credential_id BLOB    NOT NULL UNIQUE,
+        public_key    BLOB    NOT NULL,
+        sign_count    INTEGER NOT NULL,
+        rp_id         TEXT    NOT NULL,
+        transports    TEXT,
+        backed_up     INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL,
+        last_used_at  INTEGER
+    );
+    CREATE INDEX passkeys_user ON passkeys(user_id);
+    CREATE INDEX devices_user ON devices(user_id);
+
+    CREATE TABLE pairing_codes (
+        id          INTEGER PRIMARY KEY,
+        token_hash  TEXT    NOT NULL UNIQUE,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_name TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL,
+        used_at     INTEGER
+    );
+
+    CREATE INDEX audit_log_actor ON audit_log(actor_user_id, id);
+    """,
 ]
 
 
