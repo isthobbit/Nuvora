@@ -164,6 +164,11 @@ $Nuvora = Join-Path $Venv 'Scripts\nuvora.exe'
 Step "Preparing the private data folder $DataDir"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 if ($MigrateFrom) {
+    if (-not (Test-Path (Join-Path $MigrateFrom 'nuvora.db'))) {
+        throw ("No nuvora.db in $MigrateFrom. With the Microsoft Store Python, Windows redirects " +
+            "%LOCALAPPDATA% writes to $env:LOCALAPPDATA\Packages\PythonSoftwareFoundation.Python.*\LocalCache\Local\Nuvora. " +
+            'Pass that folder instead, or leave out -MigrateFrom to start fresh. Re-running this script is safe.')
+    }
     $source = (Resolve-Path $MigrateFrom).Path
     if (Test-Path (Join-Path $DataDir 'nuvora.db')) {
         throw "$DataDir already has a database; not overwriting it with $source."
