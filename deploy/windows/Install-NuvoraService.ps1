@@ -101,8 +101,19 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
     throw "Port $Port is in use. Stop any running 'nuvora serve' first."
 }
 
-$OwnerSid = (New-Object System.Security.Principal.NTAccount($Owner)).Translate(
-    [System.Security.Principal.SecurityIdentifier]).Value
+try {
+    $OwnerSid = (New-Object System.Security.Principal.NTAccount($Owner)).Translate(
+        [System.Security.Principal.SecurityIdentifier]).Value
+} catch {
+    # Account names and profile folder names often differ (e.g. account "Escanor",
+    # folder C:\Users\d13), so also accept the profile folder name.
+    $byFolder = @(Get-CimInstance Win32_UserProfile | Where-Object { (Split-Path $_.LocalPath -Leaf) -eq $Owner })
+    if ($byFolder.Count -ne 1) {
+        $names = (Get-LocalUser | Where-Object Enabled | Select-Object -ExpandProperty Name) -join ', '
+        throw "No Windows account named '$Owner'. Pass -Owner with your account name (local accounts here: $names)."
+    }
+    $OwnerSid = $byFolder[0].SID
+}
 $ownerProfileInfo = Get-CimInstance Win32_UserProfile | Where-Object SID -eq $OwnerSid
 if (-not $ownerProfileInfo) { throw "Could not find the profile folder of $Owner." }
 $OwnerProfile = $ownerProfileInfo.LocalPath
