@@ -163,6 +163,11 @@ $Nuvora = Join-Path $Venv 'Scripts\nuvora.exe'
 # ------------------------------------------------------------------ data folder
 Step "Preparing the private data folder $DataDir"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+# Only SYSTEM, Administrators, the service account and the owner; no inheritance from
+# ProgramData. Applied to the folder alone: (OI)(CI) flags on files would leave them unreadable.
+Invoke-Checked icacls @($DataDir, '/inheritance:r', '/grant:r',
+    '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
+    "${Account}:(OI)(CI)M", "*${OwnerSid}:(OI)(CI)M", '/Q')
 if ($MigrateFrom) {
     if (-not (Test-Path (Join-Path $MigrateFrom 'nuvora.db'))) {
         throw ("No nuvora.db in $MigrateFrom. With the Microsoft Store Python, Windows redirects " +
@@ -176,10 +181,10 @@ if ($MigrateFrom) {
     Copy-Item (Join-Path $source 'nuvora.db*') $DataDir
     Write-Host "    Copied the database from $source (the original is left in place)."
 }
-# Only SYSTEM, Administrators, the service account and the owner. No inheritance from ProgramData.
-Invoke-Checked icacls @($DataDir, '/inheritance:r', '/grant:r',
-    '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F',
-    "${Account}:(OI)(CI)M", "*${OwnerSid}:(OI)(CI)M", '/T', '/Q')
+# Everything inside inherits the folder's permissions (also repairs files from earlier runs).
+if (Get-ChildItem -LiteralPath $DataDir -Force) {
+    Invoke-Checked icacls @((Join-Path $DataDir '*'), '/reset', '/T', '/Q')
+}
 
 $hosts = @('127.0.0.1', 'localhost')
 if ($PublicUrl) { $hosts += ([uri]$PublicUrl).Host }
