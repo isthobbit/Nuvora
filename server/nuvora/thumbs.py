@@ -23,7 +23,11 @@ from pathlib import Path
 
 from nuvora.media import IMAGE_EXTS, VIDEO_EXTS
 
-SIZES = {"thumb": 320, "preview": 1600}
+SIZES = {"thumb": 320, "preview": 1440}
+# Previews are progressive (they sharpen while loading) at a lower quality: on a
+# phone screen the difference is invisible and the file is about a third smaller.
+# The cache key contains max_px, so changing a size regenerates its cached files.
+_JPEG = {320: {"quality": 82}, 1440: {"quality": 75, "progressive": True}}
 TIMEOUT_SECONDS = 30
 
 
@@ -56,7 +60,7 @@ def render_image(src: str, dst: str, max_px: int) -> None:
             im = background
         elif im.mode != "RGB":
             im = im.convert("RGB")
-        im.save(dst, "JPEG", quality=82, optimize=True)
+        im.save(dst, "JPEG", optimize=True, **_JPEG.get(max_px, {"quality": 82}))
 
 
 class Thumbnailer:

@@ -26,7 +26,8 @@ def test_jpeg_thumbnail(env: Env, share: Path) -> None:
 
     preview = thumb(env, "photos/big.jpg", "preview")
     with Image.open(io.BytesIO(preview.content)) as im:
-        assert im.size == (1600, 800)
+        assert im.size == (1440, 720)
+        assert im.info.get("progressive")  # sharpens while it loads on a slow link
 
 
 def test_exif_orientation_applied(env: Env, share: Path) -> None:
