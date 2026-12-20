@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from webauthn import (
     base64url_to_bytes,
     generate_authentication_options,
@@ -29,7 +29,8 @@ USER_COLUMNS = "id, username, password_hash, role, disabled, totp_secret, totp_l
 
 
 class LoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    # Phone keyboards often add a trailing space after a word; usernames never contain one.
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     password: str = Field(min_length=1, max_length=1024)
     totp: str | None = Field(default=None, max_length=16)
 
