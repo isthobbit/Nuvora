@@ -5,10 +5,10 @@
     Updates an installed Nuvora service to the code and web UI in this repository.
 
 .DESCRIPTION
-    Stops the service first (Windows can't replace nuvora.exe while it runs), installs the
-    server package and the hash-pinned dependencies, copies the built web UI, starts the
-    service again and checks that it answers. Settings, the database and your files are
-    not touched.
+    Stops the service and the tray icon first (Windows can't replace files that are in
+    use), installs the server package and the hash-pinned dependencies, copies the built
+    web UI, starts the service again and checks that it answers, then brings the tray icon
+    back. Settings, the database and your files are not touched.
 
     Build the web UI first if it changed:  cd web; npm ci; npm run build
 #>
@@ -29,11 +29,14 @@ $Venv = Join-Path $InstallDir 'venv'
 $VenvPython = Join-Path $Venv 'Scripts\python.exe'
 
 function Step([string] $Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
+. (Join-Path $PSScriptRoot 'NuvoraTray.ps1')
 
 if (-not (Test-Path $VenvPython)) { throw "Nuvora is not installed in $InstallDir. Run Install-NuvoraService.ps1." }
 if (-not (Test-Path (Join-Path $Dist 'index.html'))) { throw 'Build the web UI first:  cd web; npm ci; npm run build' }
 
 Step 'Stopping Nuvora'
+$trayWasRunning = Stop-NuvoraTray $Venv
+$firstTray = -not (Test-Path $NuvoraShortcut)
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 # The task restarts itself after failures, so also stop any copy that is still running.
 for ($i = 0; $i -lt 10; $i++) {
@@ -72,5 +75,12 @@ if (-not $healthy) {
     $log = Join-Path $env:ProgramData 'Nuvora\logs\nuvora.log'
     Write-Warning "Nuvora did not answer on port $Port. Check $log"
     exit 1
+}
+Step 'Updating the tray icon'
+Install-NuvoraTrayShortcut $InstallDir
+if ($trayWasRunning -or $firstTray) { Start-NuvoraTray }
+if ($firstTray) {
+    Write-Host '    New: the Nuvora icon by the clock (also in the Start menu). It manages folders,'
+    Write-Host '    devices and phone pairing, and tells you if something needs attention.'
 }
 Write-Host 'Nuvora is updated and running.' -ForegroundColor Green

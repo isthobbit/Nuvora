@@ -91,7 +91,7 @@ def load_settings(data_dir: Path | None = None) -> Settings:
     """Settings from the environment, `./.env` and `<data_dir>/nuvora.env` (which wins).
 
     `<data_dir>/nuvora.env` is written by the service installer and sits in a folder only
-    administrators and the service account can modify.
+    administrators, the service account and the owner can modify.
     """
     if data_dir is None:
         env_dir = os.environ.get("NUVORA_DATA_DIR")

@@ -2,16 +2,17 @@
 
 Private access to your Windows laptop's files from your phone or any browser, at home or away. No subscription and no cloud copy of your files.
 
-> **Status:** Phase 3 complete. Features: dashboard with storage overview, photo gallery with thumbnails (incl. iPhone HEIC), full-screen photo/video viewer, search, recent files, downloads, and uploads from your phone to the laptop.
+> **Status:** Phase 4 complete. Features: dashboard with storage overview, photo gallery with thumbnails (incl. iPhone HEIC), full-screen photo/video viewer, search, recent files, downloads, and uploads from your phone to the laptop.
 > Security: passkeys, phone pairing by QR code, authenticator-app codes, a device and session list, an activity log with alerts, a Defender scan of uploads, `nuvora doctor`, and an installer that runs Nuvora under its own low-privilege Windows account.
+> Desktop: a tray icon to share folders, pair phones, manage devices and see alerts without the command line.
 > See [docs/DESIGN.md](docs/DESIGN.md) for the architecture, threat model and roadmap.
 
 ## Layout
 
 ```
-server/   FastAPI backend, CLI and tests (Python 3.11+)
+server/   FastAPI backend, CLI, tray app (nuvora/desktop) and tests (Python 3.11+)
 web/      React + TypeScript web UI (Vite), built to web/dist and served by the backend
-deploy/   Windows service installer (low-privilege account)
+deploy/   Windows service installer (low-privilege account), updater, uninstaller
 docs/     Design document
 ```
 
@@ -118,7 +119,19 @@ The installer:
 
 `nuvora root add` gives the service account read access to each new folder automatically. Folders that OneDrive keeps online-only can't be opened by another account, so set them to **Always keep on this device**.
 
-To update it after pulling changes (and `npm run build` if the web UI changed), run `.\deploy\windows\Update-Nuvora.ps1` in an elevated PowerShell. It stops the service first, since Windows can't replace a running `nuvora.exe`.
+## Tray icon
+
+The installer adds **Nuvora** to the Start menu. It runs as you, by the clock:
+
+- **Status:** whether the server answers, the phone address, whether Tailscale is connected, and a one-click security check (`nuvora doctor`)
+- **Shared folders:** share a folder (read-only, with the service account's access set for you) or stop sharing it
+- **Devices:** pair a phone with a QR code, see which devices have a passkey, remove a lost one
+- **Activity:** recent security events, plus a Windows notification for each new one, so a stolen session can't hide them by dismissing the web banner
+- **Keep awake while plugged in** (off by default): stops idle sleep only while on AC power. Closing the lid still follows your Windows setting.
+
+The icon is green when all is well, amber when Tailscale is off, and red when the server isn't answering. It starts with Windows unless you untick that. It needs no administrator rights, except **Restart server**, which asks for them.
+
+To update it after pulling changes (and `npm run build` if the web UI changed), run `.\deploy\windows\Update-Nuvora.ps1` in an elevated PowerShell. It stops the service and the tray icon first, since Windows can't replace files that are in use, and starts both again.
 
 To remove it: `.\deploy\windows\Uninstall-NuvoraService.ps1` (add `-RemoveData` to delete the database too). Your files are never touched.
 

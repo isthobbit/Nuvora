@@ -5,10 +5,20 @@ export type ViewItem = { rootId: number; path: string; entry: Entry };
 
 type Props = { items: ViewItem[]; start: number; onClose: () => void };
 
+/** Photos shown through the downscaled preview (GIFs use the original to keep animating). */
+function usesPreview({ entry }: ViewItem): boolean {
+  return entry.media === 'image' && entry.thumb && !entry.name.toLowerCase().endsWith('.gif');
+}
+
+function previewUrl({ rootId, path, entry }: ViewItem): string {
+  return api.thumbUrl(rootId, path, entry.modified, 'preview');
+}
+
 /** Full-screen photo / video / audio viewer with keyboard and swipe navigation. */
 export function Viewer({ items, start, onClose }: Props) {
   const [index, setIndex] = useState(start);
   const [failed, setFailed] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const touchX = useRef<number | null>(null);
   const item = items[index];
 
@@ -16,6 +26,13 @@ export function Viewer({ items, start, onClose }: Props) {
   const next = useCallback(() => setIndex((i) => Math.min(items.length - 1, i + 1)), [items.length]);
 
   useEffect(() => setFailed(false), [index]);
+
+  // Fetch the neighbours' previews now so swiping to them is instant.
+  useEffect(() => {
+    for (const near of [items[index + 1], items[index - 1]]) {
+      if (near && usesPreview(near)) new Image().src = previewUrl(near);
+    }
+  }, [index, items]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -34,8 +51,8 @@ export function Viewer({ items, start, onClose }: Props) {
   if (!item) return null;
   const { rootId, path, entry } = item;
   const original = api.fileUrl(rootId, path, true);
-  const preview = api.thumbUrl(rootId, path, entry.modified, 'preview');
-  const isGif = entry.name.toLowerCase().endsWith('.gif');
+  const preview = previewUrl(item);
+  const loaded = loadedSrc === preview;
 
   let content;
   if (failed || (!entry.inline && !entry.thumb)) {
@@ -47,10 +64,32 @@ export function Viewer({ items, start, onClose }: Props) {
         </a>
       </div>
     );
+  } else if (usesPreview(item)) {
+    // The grid thumbnail is already in the browser cache: show it scaled up at once,
+    // then the sharp preview (smaller than the original, and readable for HEIC) paints
+    // over it, sharpening as its progressive scans arrive.
+    content = (
+      <>
+        {!loaded && (
+          <img
+            className="viewer-media fill"
+            src={api.thumbUrl(rootId, path, entry.modified, 'thumb')}
+            alt=""
+            aria-hidden="true"
+          />
+        )}
+        <img
+          key={path}
+          className="viewer-media fill"
+          src={preview}
+          alt={entry.name}
+          onLoad={() => setLoadedSrc(preview)}
+          onError={() => setFailed(true)}
+        />
+      </>
+    );
   } else if (entry.media === 'image') {
-    // Downscaled preview saves phone data and handles HEIC; GIFs keep their animation.
-    const src = isGif || !entry.thumb ? original : preview;
-    content = <img className="viewer-media" src={src} alt={entry.name} onError={() => setFailed(true)} />;
+    content = <img className="viewer-media" src={original} alt={entry.name} onError={() => setFailed(true)} />;
   } else if (entry.media === 'video' && entry.inline) {
     content = (
       <video
