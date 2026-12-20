@@ -189,3 +189,11 @@ def test_audit_log_is_append_only(env: Env) -> None:
 ])
 def test_bind_safety(host: str, ok: bool) -> None:
     assert is_safe_bind(host) is ok
+
+
+def test_login_ignores_spaces_around_username(env: Env):
+    """Phone keyboards add a trailing space after a word ("Escanor ")."""
+    r = env.client.post("/api/auth/login", json={"username": "  alice ", "password": PASSWORD})
+    assert r.status_code == 200 and r.json()["username"] == "alice"
+    r = env.client.post("/api/auth/login", json={"username": "   ", "password": PASSWORD})
+    assert r.status_code == 422

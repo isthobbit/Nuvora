@@ -118,6 +118,8 @@ The installer:
 
 `nuvora root add` gives the service account read access to each new folder automatically. Folders that OneDrive keeps online-only can't be opened by another account, so set them to **Always keep on this device**.
 
+To update it after pulling changes (and `npm run build` if the web UI changed), run `.\deploy\windows\Update-Nuvora.ps1` in an elevated PowerShell. It stops the service first, since Windows can't replace a running `nuvora.exe`.
+
 To remove it: `.\deploy\windows\Uninstall-NuvoraService.ps1` (add `-RemoveData` to delete the database too). Your files are never touched.
 
 ## Configuration
