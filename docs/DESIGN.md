@@ -1,6 +1,6 @@
 # Nuvora: Design Document
 
-**Status:** Draft v0.3 (Phases 1–3 implemented; Phase 4 next)
+**Status:** Draft v0.4 (Phases 1–4 implemented; Phase 5 next)
 **Last updated:** 2026-12-18
 
 Nuvora lets you browse, view, download and upload the files on your own Windows laptop from your phone or browser, at home or away, with no subscription and no cloud copy of your data.
@@ -71,7 +71,7 @@ Nuvora lets you browse, view, download and upload the files on your own Windows 
 | Web UI | React + TypeScript + Vite, built as static files | Served by FastAPI. No Node runtime on the laptop. |
 | Mobile | Expo (React Native), Phase 5 | Same API. Keychain/Keystore, biometrics, background upload. |
 | Remote access | Tailscale + `tailscale serve` | HTTPS with a real certificate. Funnel is never used. |
-| Desktop | Tray app, Phase 4 | Status, device pairing QR codes, revoking devices |
+| Desktop | Tray app (`pystray` + Tkinter), runs as the signed-in user | Status, QR pairing, devices, shared folders, alert notifications, keep-awake |
 
 **Recommended deployment:** the server binds to `127.0.0.1` only, and `tailscale serve` terminates HTTPS and forwards to it. The server refuses to bind to anything other than loopback or a Tailscale address unless explicitly overridden.
 
@@ -197,7 +197,7 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
 - Pillow's `DecompressionBombWarning` is escalated to an error, so oversized images are rejected outright.
 - EXIF orientation is applied. Transparency is composited onto white. Output is always a freshly encoded JPEG.
 - `pillow-heif` for iPhone HEIC/HEIF. Optional `ffmpeg` (auto-detected) for video posters, run with `-protocol_whitelist file` so crafted media can't make it fetch URLs.
-- Two sizes: `thumb` (320 px) and `preview` (1600 px). The preview is what the viewer shows for photos, which saves phone data and makes HEIC viewable in every browser.
+- Two sizes: `thumb` (320 px) and `preview` (1440 px, progressive JPEG at quality 75). The viewer shows the cached `thumb` scaled up at once and paints the preview over it, and preloads the neighbouring photos' previews. The preview is what the viewer shows for photos, which saves phone data and makes HEIC viewable in every browser.
 - Disk cache in `<data_dir>/thumbs`, keyed by path, mtime, size and dimensions. **Failures are cached** too, so a malicious file isn't decoded again on every request.
 - Thumbnails send `Cache-Control: private, max-age=604800`. The client adds `&v=<mtime>` to the URL so a change to the file invalidates the cached copy.
 
@@ -226,7 +226,7 @@ Implemented in `server/nuvora/paths.py`, with dedicated tests.
   - lockouts (owner only)
   - suspected passkey clones
 
-  Dismissing them stores a per-user high-water mark. *Limitation:* someone who is signed in as you can dismiss them too. The Phase 4 tray app will raise them on the laptop itself.
+  Dismissing them stores a per-user high-water mark. *Limitation:* someone who is signed in as you can dismiss them too. The tray app also raises each new alert as a Windows notification on the laptop, which a remote session can't dismiss.
 
 ### 5.10 Supply chain and host
 - Dependencies pinned with hashes: `server/requirements.txt` and `requirements-dev.txt` (compiled with `uv pip compile --generate-hashes`, installed with `pip --require-hashes`), and `web/package-lock.json` (installed with `npm ci`). Dependabot: `.github/dependabot.yml`.
@@ -328,7 +328,7 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | **1. Foundation** ✅ | Backend skeleton, schema, path checks, password login, sessions, browse, download, Range, web UI, CLI admin | Browse and download over `localhost` and over Tailscale. All tests pass. |
 | **2. Files** ✅ | Thumbnails (incl. HEIC), gallery grid, full-screen viewer (photo/video/audio, swipe), search index (FTS5 trigram, periodic scan), recent files, uploads to inbox with progress, dashboard storage overview | Usable as a daily photo/file browser from the phone |
 | **3. Hardening** ✅ | Passkeys, device pairing via QR, low-privilege service account + NTFS ACLs, DPAPI secrets, audit viewer + alerts, re-authentication for sensitive actions, lockfiles, running as a Windows service | Security checklist (§5) fully implemented |
-| **4. Desktop** | Tray app: status, QR pairing, device list, folder management, keep-awake while plugged in | Non-technical setup without the CLI |
+| **4. Desktop** ✅ | Tray app: status, QR pairing, device list, folder management, keep-awake while plugged in | Non-technical setup without the CLI |
 | **5. Mobile** | Expo app: biometric unlock, background upload from camera roll, encrypted offline files with remote wipe | Tested on Android and iPhone |
 | **Later** | Favorites, tags, video transcoding for HEVC, installer for other users | — |
 
@@ -349,7 +349,7 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | Raw-body uploads, not multipart | No multipart parser dependency. True streaming with an exact size limit. Works the same from the browser and the future mobile app. |
 | Periodic full rescan instead of a filesystem watcher | No extra dependency. Deterministic. Copes with network and removable drives. A watcher (`watchdog`) can be added later for faster updates. |
 | Thumbnails in a spawned process pool | Isolates image decoders (a frequent source of vulnerabilities) from the server process |
-| Viewer shows the 1600 px preview for photos | Less mobile data. Makes HEIC viewable in every browser. GIFs still use the original so they stay animated. |
+| Viewer shows the 1440 px preview for photos | Less mobile data. Makes HEIC viewable in every browser. GIFs still use the original so they stay animated. |
 | Videos that the browser can't play fall back to download | Covers HEVC `.mov` on non-Safari browsers. On-demand transcoding stays a "Later" item. |
 | Background service = scheduled task at boot under a dedicated local account, not a Windows service | Python can't act as a Windows service without pywin32 or a wrapper exe. A task needs no extra dependency, starts before sign-in, restarts on failure, and still gives a separate low-privilege account. |
 | Code installed into Program Files from the hash-pinned lockfile | Malware running as the user can't modify what the service runs. Supply-chain integrity is checked at install time. |
@@ -357,10 +357,14 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | Pairing code in the URL fragment | Never sent to the server in a request line, so never logged by proxies |
 | Re-authentication window of 5 minutes, opened by any fresh sign-in | Stops someone who picks up an unlocked phone from adding their own passkey or reading the audit log, without nagging right after sign-in |
 | DPAPI (current user + entropy) for TOTP secrets, fail closed | A copied database is useless elsewhere. Moving to another account means re-enrolling TOTP, a deliberate trade-off. |
+| Tray app runs as the signed-in user and works on the database directly, not through the HTTP API | The owner already has Modify on the data folder and owns the shared folders (so can grant the service read access), so no elevation, no extra listening port and no API credentials are needed. Malware running as the user is out of scope (§4) and could do the same with the CLI. |
+| Tray UI in Tkinter + `pystray` | Ships with Python, so only `pystray` (and `six`) is added to the lockfile. No web view, no local web server. |
+| Closing the pairing window deletes an unused code | A QR code left on screen stops working as soon as the window closes, not only after 10 minutes. |
+| Keep-awake uses `SetThreadExecutionState`, only on AC power, off by default | Changes nothing in the Windows power plan. Ends when the tray quits. |
 | Uploads: extra Defender scan, fail open on scanner errors | Real-time protection still applies. Failing closed would break uploads on machines with third-party antivirus. |
 
 ## 11. Open questions
 - ~~Windows service vs. a tray app that starts the server at login?~~ Decided: a boot-time task under the service account. The tray app (Phase 4) will only monitor and manage it.
-- Raise alerts outside the web UI (tray notifications, Phase 4), so they can't be dismissed by a stolen session.
+- ~~Raise alerts outside the web UI, so they can't be dismissed by a stolen session.~~ Done: tray notifications.
 - Should the indexer also cover upload inboxes so uploads are searchable?
 - A size cap and eviction policy for the thumbnail cache.

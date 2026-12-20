@@ -7,14 +7,10 @@ import sqlite3
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 
+from nuvora import alerts as alert_rules
 from nuvora.deps import SessionInfo, current_session, get_db, recent_session
 
 router = APIRouter(prefix="/api", tags=["activity"])
-
-# Things about your own account that you'd want to know happened.
-ACCOUNT_ACTIONS = ("device.paired", "passkey.added", "device.revoked", "totp.enabled",
-                   "totp.disabled", "password.changed", "auth.new_ip", "pairing.created")
-
 
 class AuditEntry(BaseModel):
     id: int
@@ -81,25 +77,6 @@ def audit_log(
     return AuditPage(entries=entries, next_before=entries[-1].id if len(rows) > limit else None)
 
 
-def _message(r: sqlite3.Row) -> tuple[str, str]:
-    a, t, ip = r["action"], r["target"] or "", r["ip"] or "unknown address"
-    if r["outcome"] == "locked":
-        return "warning", f"Sign-in temporarily locked after repeated failures (from {ip})"
-    return {
-        "device.paired": ("info", f"New device paired: {t}"),
-        "pairing.created": ("info", f"Pairing code created for {t}"),
-        "passkey.added": ("info", f"Passkey added: {t}"),
-        "device.revoked": ("info", f"Device removed: {t}"),
-        "totp.enabled": ("info", "Authenticator-app codes turned on"),
-        "totp.disabled": ("warning", "Authenticator-app codes turned off"),
-        "password.changed": ("info", "Password changed"),
-        "auth.new_ip": ("info", f"Signed in from a new address ({ip})"),
-        "auth.login": ("warning", f"Failed sign-in attempt for {t} from {ip}"),
-        "passkey.clone_suspected": ("warning", "A passkey reported an unexpected counter. "
-                                               "It may have been copied: remove that device."),
-    }.get(a, ("info", a))
-
-
 @router.get("/alerts", response_model=AlertsOut)
 def alerts(
     session: SessionInfo = Depends(current_session),
@@ -107,25 +84,8 @@ def alerts(
 ) -> AlertsOut:
     seen = conn.execute("SELECT alerts_seen_id FROM users WHERE id = ?",
                         (session.user_id,)).fetchone()[0]
-    is_owner = 1 if session.role == "owner" else 0
-    marks = ",".join("?" * len(ACCOUNT_ACTIONS))
-    rows = conn.execute(
-        f"""
-        SELECT id, ts, action, outcome, target, ip FROM audit_log
-        WHERE id > ? AND (
-            (actor_user_id = ? AND outcome = 'ok' AND action IN ({marks}))
-            OR (action = 'auth.login' AND outcome IN ('fail', 'locked') AND target = ? COLLATE NOCASE)
-            OR (? AND outcome = 'locked')
-            OR (actor_user_id = ? AND action = 'passkey.clone_suspected')
-        )
-        ORDER BY id DESC LIMIT 50
-        """,
-        (seen, session.user_id, *ACCOUNT_ACTIONS, session.username, is_owner, session.user_id),
-    ).fetchall()
-    out = []
-    for r in rows:
-        severity, message = _message(r)
-        out.append(Alert(id=r["id"], ts=r["ts"], severity=severity, message=message))
+    rows = alert_rules.fetch(conn, session.user_id, session.username, session.role, seen)
+    out = [Alert(id=r.id, ts=r.ts, severity=r.severity, message=r.message) for r in rows]
     return AlertsOut(alerts=out)
 
 

@@ -27,6 +27,10 @@ function Step([string] $Message) { Write-Host "==> $Message" -ForegroundColor Cy
 
 if (-not $PSCmdlet.ShouldProcess("Nuvora service ($Account, $InstallDir)", 'Uninstall')) { return }
 
+Step 'Removing the tray icon and its Start menu entry'
+. (Join-Path $PSScriptRoot 'NuvoraTray.ps1')
+Remove-NuvoraTray (Join-Path $InstallDir 'venv')
+
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
     Step 'Stopping and removing the scheduled task'
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

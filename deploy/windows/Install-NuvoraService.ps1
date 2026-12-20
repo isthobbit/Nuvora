@@ -93,6 +93,9 @@ if (-not (Test-Path (Join-Path $Dist 'index.html'))) {
 if ($PublicUrl -and $PublicUrl -notmatch '^https://[A-Za-z0-9.-]+/?$') {
     throw 'PublicUrl must look like https://laptop.tail1234.ts.net'
 }
+. (Join-Path $PSScriptRoot 'NuvoraTray.ps1')
+# The tray icon keeps files in the venv open; it is started again at the end.
+[void](Stop-NuvoraTray (Join-Path $InstallDir 'venv'))
 $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($existing) {
     Step 'Stopping the existing Nuvora task'
@@ -196,7 +199,7 @@ if (Get-ChildItem -LiteralPath $DataDir -Force) {
 $hosts = @('127.0.0.1', 'localhost')
 if ($PublicUrl) { $hosts += ([uri]$PublicUrl).Host }
 $envLines = @(
-    "# Written by Install-NuvoraService.ps1. Only administrators and $Account can change this file.",
+    "# Written by Install-NuvoraService.ps1. Only administrators, $Account and $Owner can change this file.",
     "NUVORA_PORT=$Port",
     "NUVORA_WEB_DIST=$WebDir",
     "NUVORA_INBOX_DIR=$InboxDir",
@@ -250,6 +253,10 @@ if (-not $healthy) {
     exit 1
 }
 
+Step 'Adding the tray icon (Start menu: Nuvora)'
+Install-NuvoraTrayShortcut $InstallDir
+Start-NuvoraTray
+
 Write-Host ''
 Write-Host "Nuvora is running as $Account on http://127.0.0.1:$Port" -ForegroundColor Green
 Write-Host ''
@@ -258,9 +265,9 @@ Write-Host "  1. Put it on your tailnet (never use Funnel):"
 Write-Host "       tailscale serve --bg --https=443 http://127.0.0.1:$Port"
 Write-Host "  2. Open a NEW terminal (so NUVORA_DATA_DIR is set) and check the setup:"
 Write-Host "       nuvora doctor"
-Write-Host "  3. New shared folders get read access for $Account automatically:"
-Write-Host "       nuvora root add Pictures `"$OwnerProfile\Pictures`""
-Write-Host "  4. Sign in, open Security, add a passkey, and pair your phone with the QR code."
+Write-Host "  3. Share folders and pair your phone from the Nuvora icon by the clock"
+Write-Host "     (or: nuvora root add Pictures `"$OwnerProfile\Pictures`")."
+Write-Host "  4. On the phone, open Security and add a passkey."
 if ($MigrateFrom) {
     Write-Host ''
     Write-Host 'Authenticator-app codes were encrypted for your own account. If you had them on, run'
