@@ -1,0 +1,18 @@
+# What `eas build` uploads to Expo: the app only. This file replaces .gitignore for uploads.
+/server/
+/web/
+/deploy/
+/docs/
+/.claude/
+node_modules/
+.expo/
+dist/
+/mobile/android/
+/mobile/ios/
+.env
+.env.*
+*.apk
+*.jks
+*.keystore
+*.p12
+credentials.json

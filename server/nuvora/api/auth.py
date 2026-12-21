@@ -222,6 +222,14 @@ def pair(
     settings: Settings = Depends(get_settings),
 ) -> MeOut:
     """Redeem a one-time pairing code (from the QR shown on the laptop) for a device session."""
+    user, device_id = redeem_pairing(conn, request, body.token, body.device_name)
+    return issue_session(conn, request, response, settings, user, method="pairing",
+                         device_id=device_id)
+
+
+def redeem_pairing(conn: sqlite3.Connection, request: Request, token: str,
+                   device_name: str | None) -> tuple[sqlite3.Row, int]:
+    """Use up a pairing code and create its device. Returns (user, device_id)."""
     ip = client_ip(request)
     key = f"ip:{ip}"
     _check_locked(request, conn, "auth.pair", None, key)
@@ -230,7 +238,7 @@ def pair(
         "SELECT c.id, c.device_name, u.id AS user_id FROM pairing_codes c"
         " JOIN users u ON u.id = c.user_id"
         " WHERE c.token_hash = ? AND c.used_at IS NULL AND c.expires_at > ? AND u.disabled = 0",
-        (hash_token(body.token), now),
+        (hash_token(token), now),
     ).fetchone()
     # Single use, even under concurrent redemption.
     if code is None or conn.execute(
@@ -241,7 +249,7 @@ def pair(
         audit.record(conn, "auth.pair", "fail", ip=ip)
         raise HTTPException(401, "This pairing code is invalid, used or expired")
 
-    name = clean_device_name(body.device_name, code["device_name"])
+    name = clean_device_name(device_name, code["device_name"])
     device_id = conn.execute("INSERT INTO devices (user_id, name, created_at) VALUES (?, ?, ?)",
                              (code["user_id"], name, now)).lastrowid
     conn.commit()
@@ -250,8 +258,7 @@ def pair(
     audit.record(conn, "device.paired", "ok", actor=user["id"], ip=ip, target=name,
                  detail=f"device {device_id}")
     _limiter(request).reset(key)
-    return issue_session(conn, request, response, settings, user, method="pairing",
-                         device_id=device_id)
+    return user, device_id
 
 
 # ---------------------------------------------------------------- re-authentication

@@ -16,6 +16,7 @@ from nuvora.security import hash_token
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _TOUCH_INTERVAL = 60  # seconds between last_seen_at writes
+APP_AUTH_METHOD = "app"  # sessions.auth_method of Android app (bearer) sessions
 
 
 @dataclass(frozen=True)
@@ -46,9 +47,18 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _bearer(request: Request) -> str | None:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return value.strip() or None
+
+
 def current_session(request: Request, conn: sqlite3.Connection = Depends(get_db)) -> SessionInfo:
+    """The session of a browser (cookie) or of the Android app (Authorization: Bearer)."""
     settings: Settings = request.app.state.settings
-    token = request.cookies.get(settings.cookie_name)
+    bearer = _bearer(request)
+    token = bearer or request.cookies.get(settings.cookie_name)
     if not token:
         raise HTTPException(401, "Not signed in")
 
@@ -66,12 +76,16 @@ def current_session(request: Request, conn: sqlite3.Connection = Depends(get_db)
     ).fetchone()
     if (
         row is None
+        # Bearer tokens are only ever issued to the app; never accept a cookie token that way.
+        or (bearer is not None) != (row["auth_method"] == APP_AUTH_METHOD)
         or now >= row["expires_at"]
         or now - row["last_seen_at"] > settings.session_idle_minutes * 60
     ):
         raise HTTPException(401, "Session expired")
 
-    if request.method not in SAFE_METHODS:
+    # CSRF only exists for credentials the browser attaches by itself (cookies). A bearer
+    # token is sent explicitly by the app, so another site can't make a request carry it.
+    if bearer is None and request.method not in SAFE_METHODS:
         sent = request.headers.get("x-csrf-token", "")
         if not hmac.compare_digest(sent.encode(), row["csrf_token"].encode()):
             raise HTTPException(403, "CSRF check failed")

@@ -1,0 +1,12 @@
+node_modules/
+.expo/
+dist/
+/android/
+/ios/
+expo-env.d.ts
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+credentials.json

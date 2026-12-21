@@ -1,6 +1,6 @@
 # Nuvora: Design Document
 
-**Status:** Draft v0.4 (Phases 1–4 implemented; Phase 5 next)
+**Status:** Draft v0.5 (Phases 1–4 implemented; Phase 5 in progress: Android app written, not yet tested on a phone)
 **Last updated:** 2026-12-18
 
 Nuvora lets you browse, view, download and upload the files on your own Windows laptop from your phone or browser, at home or away, with no subscription and no cloud copy of your data.
@@ -69,7 +69,7 @@ Nuvora lets you browse, view, download and upload the files on your own Windows 
 | Metadata | SQLite (WAL), plain-SQL migrations | One file in `%LOCALAPPDATA%\Nuvora` |
 | Sign-in | Passkeys (`webauthn`), Argon2id passwords (`argon2-cffi`), TOTP | Passkeys are the main sign-in |
 | Web UI | React + TypeScript + Vite, built as static files | Served by FastAPI. No Node runtime on the laptop. |
-| Mobile | Expo (React Native), Phase 5 | Same API. Keychain/Keystore, biometrics, background upload. |
+| Mobile | Expo (React Native), Android | Same API with bearer sessions. Keystore, biometrics, encrypted offline files. |
 | Remote access | Tailscale + `tailscale serve` | HTTPS with a real certificate. Funnel is never used. |
 | Desktop | Tray app (`pystray` + Tkinter), runs as the signed-in user | Status, QR pairing, devices, shared folders, alert notifications, keep-awake |
 
@@ -141,7 +141,9 @@ Nation-state attackers, malware already running on the laptop as the user, physi
   - 30-minute idle timeout and 7-day absolute lifetime, both enforced on the server.
   - Revocable: logout, password change and `nuvora sessions revoke` all revoke sessions.
   - **CSRF:** every state-changing request must carry `X-CSRF-Token` (a per-session random value), plus an Origin check.
-- **Mobile (Phase 5):** short-lived access token plus a rotating refresh token, stored in the Keychain/Keystore and released only after biometric unlock.
+- **Android app** *(`server/nuvora/api/app.py`, `mobile/`)*: pairing returns a random device secret (the server stores only its hash). The phone keeps it in the Keystore behind a fingerprint and trades it at each unlock for a bearer session of at most 12 hours (30 idle minutes), held in memory only. A new unlock ends the previous session. Bearer and cookie sessions are not interchangeable, so a cookie token can't be used to skip the CSRF check.
+- **Offline files:** AES-256-GCM in 1 MB records. The authenticated data binds each record to its file, position and total size. Files are fetched by range and encrypted in memory, so saving never writes plaintext. The key sits in the same Keystore item as the device secret. Viewing writes a temporary copy to the app's private cache, removed when the file is closed, the app locks or restarts.
+- **Remote wipe:** on `device_revoked` or `device_unknown` the app deletes its keys, then its files. It needs the app to be opened, so it is best effort; the fingerprint-bound key is what protects a stolen phone. After 30 days without contact the app wipes too.
 
 ### 5.4 File access (the most security-critical code)
 Implemented in `server/nuvora/paths.py`, with dedicated tests.
@@ -329,8 +331,8 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | **2. Files** ✅ | Thumbnails (incl. HEIC), gallery grid, full-screen viewer (photo/video/audio, swipe), search index (FTS5 trigram, periodic scan), recent files, uploads to inbox with progress, dashboard storage overview | Usable as a daily photo/file browser from the phone |
 | **3. Hardening** ✅ | Passkeys, device pairing via QR, low-privilege service account + NTFS ACLs, DPAPI secrets, audit viewer + alerts, re-authentication for sensitive actions, lockfiles, running as a Windows service | Security checklist (§5) fully implemented |
 | **4. Desktop** ✅ | Tray app: status, QR pairing, device list, folder management, keep-awake while plugged in | Non-technical setup without the CLI |
-| **5. Mobile** | Expo app: biometric unlock, background upload from camera roll, encrypted offline files with remote wipe | Tested on Android and iPhone |
-| **Later** | Favorites, tags, video transcoding for HEVC, installer for other users | — |
+| **5. Mobile** (in progress) | Android app: fingerprint unlock, browse, view, download, encrypted offline files with remote wipe | Tested on an Android phone |
+| **Later** | Camera roll backup, share to Nuvora, native iPhone app, favorites, tags, video transcoding for HEVC, installer for other users | — |
 
 ---
 
@@ -361,6 +363,9 @@ Every file endpoint checks the grant first. A user who asks for a root they have
 | Tray UI in Tkinter + `pystray` | Ships with Python, so only `pystray` (and `six`) is added to the lockfile. No web view, no local web server. |
 | Closing the pairing window deletes an unused code | A QR code left on screen stops working as soon as the window closes, not only after 10 minutes. |
 | Keep-awake uses `SetThreadExecutionState`, only on AC power, off by default | Changes nothing in the Windows power plan. Ends when the tray quits. |
+| Android only; iPhone uses the web app | Installing a custom iPhone app needs Apple's paid program or a Mac, against the no-subscription goal |
+| Long-lived device secret instead of a rotating refresh token | On Android every write to fingerprint-locked storage prompts again, so rotating would mean two prompts per unlock. A lost response could also lock the phone out and trigger a wipe. |
+| Only two exact server answers trigger a wipe | A proxy error, rate limit or outage must never delete files |
 | Uploads: extra Defender scan, fail open on scanner errors | Real-time protection still applies. Failing closed would break uploads on machines with third-party antivirus. |
 
 ## 11. Open questions

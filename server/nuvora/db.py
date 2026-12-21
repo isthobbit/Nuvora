@@ -144,6 +144,16 @@ MIGRATIONS: list[str] = [
 
     CREATE INDEX audit_log_actor ON audit_log(actor_user_id, id);
     """,
+    # 4: the Android app. A paired app holds a random device secret (in the phone's
+    # Keystore, behind biometrics) and trades it for short-lived bearer sessions.
+    """
+    CREATE TABLE app_devices (
+        device_id      INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+        secret_hash    TEXT    NOT NULL UNIQUE,
+        created_at     INTEGER NOT NULL,
+        last_unlock_at INTEGER
+    );
+    """,
 ]
 
 
