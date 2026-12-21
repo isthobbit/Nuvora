@@ -24,6 +24,9 @@
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
+      "permissions": [
+        "android.permission.CAMERA"
       ]
     },
     "plugins": [
@@ -39,6 +42,17 @@
       "expo-video",
       "expo-sharing",
       "expo-status-bar"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "5d63c0c8-5e8a-4146-8d60-d227621e8efd"
+      }
+    },
+    "owner": "istking"
   }
 }
