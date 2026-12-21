@@ -145,6 +145,38 @@ def test_server_running_false_when_nothing_listens(env: Env) -> None:
     assert ops.server_running(settings, timeout=0.5) is False
 
 
+def _watch(checks: str, start: float = 1000.0) -> tuple[ops.ServerWatch, list[str | None]]:
+    """Feed checks 10 s apart: '.' is a reply, 'x' a failure."""
+    w = ops.ServerWatch()
+    return w, [w.update(c == ".", start + 10 * i) for i, c in enumerate(checks)]
+
+
+def test_watch_ignores_brief_failures() -> None:
+    w, told = _watch(".x.xxx.")
+    assert told == [None] * 7
+    assert w.ok is True
+
+
+def test_watch_reports_a_real_stop_once_and_its_recovery() -> None:
+    w, told = _watch(".xxxxxx..")
+    assert told == [None, None, None, None, "down", None, None, "up", None]
+    assert w.ok is True
+
+
+def test_watch_allows_time_after_sleep_but_still_reports_a_stop() -> None:
+    w, _ = _watch(".xxx")  # three failures, then the laptop sleeps for an hour
+    woke = 1030.0 + 3600
+    told = [w.update(False, woke + 10 * i) for i in range(10)]
+    assert told == [None] * 9 + ["down"]
+
+
+def test_watch_stays_quiet_when_the_server_was_never_seen_up() -> None:
+    w, told = _watch("xxxx.")
+    assert told == [None] * 5
+    w.reset()
+    assert w.ok is None
+
+
 def test_remove_device(env: Env, conn: sqlite3.Connection) -> None:
     settings = env.settings.model_copy(update={"public_url": "https://laptop.example.ts.net"})
     p = ops.start_pairing(settings, conn, "Old phone")

@@ -200,6 +200,54 @@ def server_running(settings: Settings, timeout: float = 3) -> bool:
         return False
 
 
+class ServerWatch:
+    """Turns raw health checks into a steady status, so one slow reply isn't an outage.
+
+    The server counts as down only after FAILURES failed checks in a row. A long gap
+    between checks means the laptop slept; failures in the first WAKE_GRACE seconds
+    after that are ignored, because everything is slow right after waking.
+    """
+
+    FAILURES = 4  # about 40 seconds at the tray's 10-second interval
+    SLEEP_GAP = 45.0  # longer than the slowest normal round of checks
+    WAKE_GRACE = 60.0
+
+    def __init__(self) -> None:
+        self._last: float | None = None
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the status, e.g. after a deliberate restart."""
+        self.ok: bool | None = None
+        self._failures = 0
+        self._warned = False
+        self._grace_until = 0.0
+
+    def update(self, ok: bool, now: float) -> str | None:
+        """Record a check made at wall-clock time `now`. Returns 'down' or 'up' when
+        the user should be told, else None."""
+        if self._last is not None and now - self._last > self.SLEEP_GAP:
+            self._failures = 0
+            self._grace_until = now + self.WAKE_GRACE
+        self._last = now
+
+        if ok:
+            self.ok, self._failures = True, 0
+            warned, self._warned = self._warned, False
+            return "up" if warned else None
+
+        if now < self._grace_until:
+            return None
+        self._failures += 1
+        if self._failures < self.FAILURES:
+            return None
+        was, self.ok = self.ok, False
+        if was is True:
+            self._warned = True
+            return "down"
+        return None
+
+
 def tailscale_state() -> str:
     """'connected', 'disconnected' or 'missing'."""
     exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
