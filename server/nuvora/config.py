@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     pairing_minutes: int = 10  # lifetime of a one-time pairing code
     # Low-privilege Windows account the server runs as (set by the service installer).
     service_account: str | None = None
+    # Android app: how long one unlock lasts at most, and how long offline files stay
+    # readable on a phone that hasn't reached the server (after that the app wipes them).
+    app_session_hours: int = 12
+    app_offline_days: int = 30
     # Extra Microsoft Defender scan of each upload before it is kept (when Defender exists).
     upload_av_scan: bool = True
     av_scan_timeout_seconds: int = 120

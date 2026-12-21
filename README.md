@@ -11,6 +11,7 @@ Private access to your Windows laptop's files from your phone or any browser, at
 
 ```
 server/   FastAPI backend, CLI, tray app (nuvora/desktop) and tests (Python 3.11+)
+mobile/   Android app (Expo / React Native)
 web/      React + TypeScript web UI (Vite), built to web/dist and served by the backend
 deploy/   Windows service installer (low-privilege account), updater, uninstaller
 docs/     Design document
@@ -134,6 +135,26 @@ The icon is green when all is well, amber when Tailscale is off, and red when th
 To update it after pulling changes (and `npm run build` if the web UI changed), run `.\deploy\windows\Update-Nuvora.ps1` in an elevated PowerShell. It stops the service and the tray icon first, since Windows can't replace files that are in use, and starts both again.
 
 To remove it: `.\deploy\windows\Uninstall-NuvoraService.ps1` (add `-RemoveData` to delete the database too). Your files are never touched.
+
+## Android app
+
+Opens with your fingerprint, browses and plays your shared folders, and keeps chosen files on the phone, encrypted. The iPhone uses the web app. The app is built by Expo's free cloud service:
+
+```powershell
+cd mobile
+npm ci
+npx eas-cli@latest login       # free account at expo.dev
+npx eas-cli@latest init        # once: links the project to your account
+npm run build:apk              # prints a link and QR code to install on the phone
+```
+
+Then turn on Tailscale on the phone, open the app and scan the code from **Nuvora icon > Pair a phone**.
+
+- **Removing the phone** on the laptop ends its access at once. The app deletes its offline files the next time it is opened with a connection. Without contact for `NUVORA_APP_OFFLINE_DAYS` (30), it deletes them when next opened.
+- **Changing the phone's fingerprints** makes Android destroy the key. The app then deletes its offline files and has to be paired again.
+- **Open with** and **Download** hand out a readable copy that Nuvora no longer controls.
+
+Checks: `npm run typecheck` and `npm test`.
 
 ## Configuration
 

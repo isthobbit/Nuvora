@@ -14,6 +14,7 @@ import queue
 import sqlite3
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable
@@ -61,7 +62,7 @@ class TrayApp:
         self.autostart = winsys.autostart_enabled()
         self.keep_awake_active = False
 
-        self.server_ok: bool | None = None
+        self.watch = ops.ServerWatch()
         self.tailscale = "unknown"
 
         self.root = tk.Tk()
@@ -110,6 +111,10 @@ class TrayApp:
     def _db(self) -> sqlite3.Connection:
         return ops.connect(self.settings)
 
+    @property
+    def server_ok(self) -> bool | None:
+        return self.watch.ok
+
     # ---- tray icon -----------------------------------------------------------------
 
     def _menu(self) -> pystray.Menu:
@@ -152,8 +157,9 @@ class TrayApp:
         n = 0
         while not self.stop.is_set():
             ok = ops.server_running(self.settings)
+            checked = time.time()  # after the reply, so a sleep during the check shows up
             ts = ops.tailscale_state() if n % TAILSCALE_EVERY == 0 else None
-            self.events.put(lambda ok=ok, ts=ts: self._on_status(ok, ts))
+            self.events.put(lambda ok=ok, at=checked, ts=ts: self._on_status(ok, at, ts))
             self._check_alerts()
             n += 1
             self.poke.wait(POLL_SECONDS)
@@ -178,14 +184,13 @@ class TrayApp:
             conn.close()
         self.events.put(lambda: self._on_alerts(rows, top))
 
-    def _on_status(self, ok: bool, tailscale: str | None) -> None:
-        before = self.server_ok
-        self.server_ok = ok
+    def _on_status(self, ok: bool, checked: float, tailscale: str | None) -> None:
+        change = self.watch.update(ok, checked)
         if tailscale is not None:
             self.tailscale = tailscale
-        if before is True and not ok:
+        if change == "down":
             self._notify("Nuvora stopped responding. Phones can't reach your files right now.")
-        elif before is False and ok:
+        elif change == "up":
             self._notify("Nuvora is running again.")
         self._set_icon()
         if self.window_built:
@@ -272,7 +277,7 @@ class TrayApp:
                 "Phones will be disconnected for a few seconds."):
             return
         if winsys.restart_server():
-            self.server_ok = None
+            self.watch.reset()
             self._set_icon()
             self.root.after(6000, self.poke.set)
         else:

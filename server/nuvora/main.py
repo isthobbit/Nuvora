@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from nuvora import __version__, db
-from nuvora.api import account, activity, auth, files, library, uploads
+from nuvora.api import account, activity, app as app_api, auth, files, library, uploads
 from nuvora.av import find_scanner
 from nuvora.challenges import ChallengeStore
 from nuvora.config import Settings
@@ -121,6 +121,7 @@ def create_app(settings: Settings | None = None,
     app.include_router(library.router)
     app.include_router(account.router)
     app.include_router(activity.router)
+    app.include_router(app_api.router)
 
     @app.get("/api/health", include_in_schema=False)
     def health() -> dict[str, str]:
